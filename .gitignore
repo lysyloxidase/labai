@@ -1,0 +1,13 @@
+# w historii tylko kod, narzedzia i przypadki testowe; dane, vault, kopie i sekrety - nigdy
+*
+!.gitignore
+!app/
+!app/*.py
+!tools/
+!tools/*.py
+!tools/*.sh
+!win/
+!win/labai_win.py
+!data/
+!data/cases/
+!data/cases/*.json

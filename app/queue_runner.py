@@ -1,0 +1,112 @@
+"""Kolejka researchow: tematy wpisane wieczorem, raporty rano."""
+import json
+import threading
+import time
+from datetime import datetime
+from pathlib import Path
+
+QUEUE = Path.home() / "labai" / "data" / "queue.json"
+LOGF = Path.home() / "labai" / "data" / "queue.log"
+_LOCK = threading.Lock()
+
+
+def _read():
+    try:
+        return json.loads(QUEUE.read_text(encoding="utf-8"))
+    except Exception:
+        return {"items": []}
+
+
+def _write(d):
+    QUEUE.parent.mkdir(parents=True, exist_ok=True)
+    QUEUE.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def add(topic, level="nocny", deep=True):
+    with _LOCK:
+        d = _read()
+        norm = " ".join(topic.lower().split())
+        if any(" ".join(x["topic"].lower().split()) == norm
+               and x["status"] in ("waiting", "running") for x in d["items"]):
+            return len(d["items"])      # juz w kolejce
+        d["items"].append({"topic": topic, "level": level, "deep": deep,
+                           "status": "waiting", "added": datetime.now().isoformat(timespec="minutes")})
+        _write(d)
+    return len(d["items"])
+
+
+def listing():
+    d = _read()
+    return d["items"]
+
+
+def clear_done():
+    with _LOCK:
+        d = _read()
+        n = len(d["items"])
+        d["items"] = [x for x in d["items"] if x["status"] in ("waiting", "running")]
+        _write(d)
+    return n - len(d["items"])
+
+
+def _log(msg):
+    LOGF.parent.mkdir(parents=True, exist_ok=True)
+    with LOGF.open("a", encoding="utf-8") as f:
+        f.write(f"{datetime.now():%Y-%m-%d %H:%M}  {msg}\n")
+
+
+def run_all(run_fn, get_index, stop_flag=None, after=None):
+    """Przerabia kolejke po jednym temacie. run_fn = research.run; after = aktualizacja grafu
+    po kazdym udanym temacie (w tym samym watku, wiec nastepny research nie konkuruje o GPU)."""
+    while True:
+        with _LOCK:
+            d = _read()
+            nxt = next((x for x in d["items"] if x["status"] == "waiting"), None)
+            if not nxt:
+                _write(d)
+                return
+            nxt["status"] = "running"
+            nxt["started"] = datetime.now().isoformat(timespec="minutes")
+            _write(d)
+        if stop_flag and stop_flag():
+            return
+        _log(f"START: {nxt['topic']} ({nxt['level']})")
+        try:
+            res = None
+            for attempt in range(1, 4):          # Ollama bywa chwilowo niedostepna (np. po restarcie)
+                try:
+                    res = run_fn(nxt["topic"], nxt["deep"], 15, get_index(), _log, True, nxt["level"])
+                    break
+                except Exception as e:
+                    if attempt < 3 and ("not responding" in str(e) or "Ollama" in str(e)):
+                        _log(f"  Ollama not responding — retry {attempt}/2 in 2 min")
+                        time.sleep(120)
+                        continue
+                    raise
+            with _LOCK:
+                d = _read()
+                for x in d["items"]:
+                    if x["topic"] == nxt["topic"] and x["status"] == "running":
+                        x["status"] = "done"
+                        x["report"] = res.get("report_path", "")
+                        x["n_sources"] = res.get("n_sources", 0)
+                        x["finished"] = datetime.now().isoformat(timespec="minutes")
+                _write(d)
+            _log(f"DONE: {nxt['topic']} — {res.get('n_sources')} sources")
+            if after:
+                _log("Updating knowledge graph…")
+                try:
+                    after()
+                    _log("Knowledge graph updated.")
+                except Exception as e:
+                    _log(f"  graph update failed: {e!r}")
+        except Exception as e:
+            with _LOCK:
+                d = _read()
+                for x in d["items"]:
+                    if x["topic"] == nxt["topic"] and x["status"] == "running":
+                        x["status"] = "error"
+                        x["error"] = repr(e)[:200]
+                _write(d)
+            _log(f"ERROR: {nxt['topic']} — {e!r}")
+        time.sleep(5)
