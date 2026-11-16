@@ -168,6 +168,9 @@ if "--cases" in sys.argv:
         for sub in rules.get("todo_no_flag", []):
             found, f = look(sub)
             print(f"  {'NAPRAWIONE' if found and not f else 'ZNANY     '} {key}: (znany problem) bez ⚠ przy „{sub[:45]}…”")
+        for sub in rules.get("todo_flag", []):
+            found, f = look(sub)
+            print(f"  {'NAPRAWIONE' if found and f else 'ZNANY     '} {key}: (znany problem) ⚠ przy „{sub[:45]}…”")
         print(f"       ({round(time.time() - t0)} s)")
 
 print(f"\nWynik: {len(OK)} OK, {len(FAIL)} błędów")
