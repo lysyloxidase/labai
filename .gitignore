@@ -11,3 +11,4 @@
 !data/
 !data/cases/
 !data/cases/*.json
+!LABAI.md

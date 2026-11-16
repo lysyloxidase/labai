@@ -1,0 +1,70 @@
+# LabAI — zasady projektu (stan: 2026-11-16)
+
+## Czym jest
+Lokalny asystent badań biomedycznych. WSL2 Ubuntu, i5-12400F, 16 GB RAM, RTX 3060 12 GB.
+- Ollama po stronie Windows (zadanie harmonogramu "Ollama LabAI"), modele na D:\ollama.
+  Czat, ekstrakcja grafu i weryfikacja: qwen35-rag (9B, kontekst 64k). Embeddingi: qwen3-embedding:0.6b.
+- Qdrant :6333 (kolekcje labai_docs, labai_memory). Usługa FastAPI :9000 (app/labai_service.py).
+- Okno: C:\Users\<użytkownik>\labai\labai_win.py (z WSL: /mnt/c/Users/<użytkownik>/labai/labai_win.py), plik CRLF.
+  Komendy: /kag, /research, /queue, /code, /remember, /memory.
+- Vault Obsidiana: ~/labai/vault -> /mnt/c/Users/<użytkownik>/LabAI/vault (research/, graf/, zrodla/).
+
+## Moduły (app/)
+- research.py + sci_search.py: 5 źródeł (Europe PMC, Semantic Scholar z kluczem, Crossref, arXiv, PubMed),
+  reviewer.py, verify.py, contradictions.py. Prace zapisywane w data/research/.
+- graph.py: ekstrakcja encji i relacji do vault/graf; stan w vault/graf/.przetworzone.json;
+  znaki relacji (+)/(−) po korekcie kag.fix_sign. communities.py: osie mechanizmów.
+- kag.py: planer → łączenie encji → rozumowanie na grafie → wyszukiwanie sterowane grafem
+  + dowody dla ogniw grafu → odpowiedź → weryfikacja zdań z cytatami (bez warstwy meta)
+  → strażnik luk → strażnik cytatów genów → zapis przypadku i pomiarów.
+- queue_runner.py: kolejka; aktualizacja grafu po każdym temacie; ponowne próby, gdy Ollama nie odpowiada.
+
+## Polecenia
+- labai-check [--cases]   składnia, testy deterministyczne, regresja na przypadkach
+- labai-commit "opis"     zapis w historii git, tylko gdy kontrola przechodzi
+- labai-restart           restart usługi, tylko gdy kontrola przechodzi (w terminalu usługi)
+- labai-history           ostatnie zmiany; cofnięcie pliku: git -C ~/labai checkout -- app/plik.py
+- kagsave nazwa           zapis ostatniej odpowiedzi /kag jako przypadku testowego
+- labai-expect [nazwa]    oznaczenie zdań złych i dobrych → data/cases/expect.json
+- labai-metrics [--last N]  trendy jakości KAG z data/kag_metrics.jsonl
+- tail -8 ~/labai/data/queue.log   postęp kolejki
+
+## Obieg przy błędzie (zapadka)
+kagsave nazwa → labai-expect → labai-check --cases → labai-commit "przypadek: nazwa".
+Reguła, której system jeszcze nie spełnia, trafia do znanych problemów (todo) i pokaże NAPRAWIONE.
+
+## Zasady zmian w kodzie (z błędów, które się zdarzyły)
+1. Nigdy nie wycinać ani nie edytować plików według indeksów znaków. Tylko skrypty łatek:
+   pełne dosłowne zamiany stary→nowy, assert na kotwicy, ochrona przed podwójnym nałożeniem.
+2. Każdą łatkę najpierw sprawdzić na kopii lub atrapie; potem labai-check, labai-commit, labai-restart.
+3. Progi i kryteria ustalać PRZED testem. Oceniać na świeżych próbkach, nie na danych,
+   na których poprawkę projektowano. Wynik zależny od modelu potwierdzić co najmniej 2 przebiegami,
+   zanim reguła stanie się twarda.
+4. Porównania pojedynczych odpowiedzi „przed/po" są zdominowane przez zmienność modelu.
+   Używać zapisanych przypadków (identyczny prompt) albo trendów z labai-metrics.
+5. Wyjście Pythona przez potok jest buforowane — do podglądu na żywo: python -u.
+6. Vault to dowiązanie do folderu Windows: find wymaga -L; ls -t bywał tam zawodny — używać find -newermt.
+7. Artefakty kopiowania: gołe adresy WWW zamieniają się przy wklejaniu do czatu w linki markdown,
+   a przy zawijaniu linii w terminalu giną spacje. O treści pliku rozstrzygają grep i liczby,
+   nie wklejony tekst. W poleceniach adresy składać z kawałków.
+8. Sekrety tylko w ~/.labai_secrets (chmod 600), nigdy w repozytorium ani kopiach; klucze ze zmiennych
+   środowiskowych (S2_API_KEY). Usługę uruchamiać z terminala, który je wczytał.
+9. Komputer nie zasypia przy zasilaniu z sieci (kolejki nocne). Gdy Ollama nie odpowiada, z WSL:
+   powershell.exe -NoProfile -Command 'Start-ScheduledTask -TaskName "Ollama LabAI"'
+   Nigdy nie instalować drugiej Ollamy w Ubuntu.
+
+## Decyzje oparte na danych (nie otwierać bez nowych danych)
+- Wnioskowanie po znakach relacji (odwrotna inżynieria, pętle): odrzucone. Trafność znaków 67–80%
+  przy progu 80%; ścieżka dwuetapowa poprawna w ok. 58–68%. Wrócić tylko z lepszym modelem ekstrakcji
+  (LABAI_GRAPH_MODEL + protokół tools/arm.py).
+- qwen3:14b do ekstrakcji: brak wykazanej przewagi. Tryb myślenia: puste odpowiedzi w budżecie 4000
+  tokenów — odrzucony.
+- Model ABC: odłożony; ponowić tools/diag.py przy ok. 6000 encji (próg: ≥5 kandydatów z ≥3
+  niezależnymi połączeniami).
+- Weryfikator: ⚠ widoczne w odpowiedziach (reguła: >1/3 fałszywych alarmów → tryb na życzenie).
+
+## Znane problemy
+- Przesady typu „central/primary mechanism" nie są łapane (todo_flag w expect.json).
+- Zdania-wnioski bez cytatu nie przechodzą weryfikacji.
+- Powtarzające się nazwy społeczności.
+- Migracja na angielski: tools.py, memory.py, code_mode.py; tryb /code nieprzetestowany.
