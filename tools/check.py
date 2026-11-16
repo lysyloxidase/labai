@@ -130,7 +130,22 @@ def t_meta():
     check("weryfikator: zwykłe zdanie bez zmian", c == "HIF-1α drives ferroptosis resistance by activating SLC7A11", c)
 
 
-for name, fn in [("warstwa meta", t_meta), ("znaki relacji", t_signs), ("odzyskiwanie werdyktów", t_verdicts),
+def t_metrics():
+    import tempfile
+    orig = kag.METRICS
+    with tempfile.TemporaryDirectory() as d:
+        kag.METRICS = Path(d) / "m.jsonl"
+        try:
+            kag._log_metrics({"q": "test", "seconds": 1})
+            kag._log_metrics({"q": "test2", "seconds": 2})
+            lines = kag.METRICS.read_text(encoding="utf-8").splitlines()
+            check("pomiary: każda odpowiedź dopisuje jeden wiersz", len(lines) == 2
+                  and json.loads(lines[1])["q"] == "test2", str(lines))
+        finally:
+            kag.METRICS = orig
+
+
+for name, fn in [("pomiary", t_metrics), ("warstwa meta", t_meta), ("znaki relacji", t_signs), ("odzyskiwanie werdyktów", t_verdicts),
                  ("strażnik luk", t_gaps),
                  ("strażnik cytatów", t_citations), ("ekstrakcja grafu", t_extract), ("kolejka", t_queue)]:
     try:

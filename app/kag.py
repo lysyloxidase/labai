@@ -1003,6 +1003,19 @@ def fmt_source(i, p):
     return s
 
 
+METRICS = Path.home() / "labai" / "data" / "kag_metrics.jsonl"
+
+
+def _log_metrics(row):
+    """Jeden wiersz pomiarow na odpowiedz - trendy jakosci w czasie (labai-metrics)."""
+    try:
+        METRICS.parent.mkdir(parents=True, exist_ok=True)
+        with METRICS.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+
+
 def answer(question, log=print):
     t0 = time.time()
     g = load_graph()
@@ -1062,7 +1075,8 @@ def answer(question, log=print):
     targets = [x for p in paths[:4] for x in p[1:-1]] + [v for v, _ in shared[:3]]
     targets += [v for v, _, m in cand if m][:5]
     targets = [x for x in dict.fromkeys(targets) if x not in ids][:5]
-    passages += anchor_passages(g, targets, ids, passages, log)
+    anch = anchor_passages(g, targets, ids, passages, log)
+    passages += anch
     docs = group_by_document(passages)
     linked = sum(1 for d in docs if d["linked"])
     log(f"Passages: {len(passages)} from {len(docs)} papers "
@@ -1079,6 +1093,7 @@ def answer(question, log=print):
              "passages": len(passages), "papers": len(docs),
              "graph_linked": linked}
     if not docs:
+        _log_metrics({"ts": time.strftime("%Y-%m-%dT%H:%M"), "q": question[:200], "failed": "no passages"})
         return {"answer": "No relevant passages were found in the library.", "sources": [],
                 "trace": trace}
     prompt = ANSWER.format(q=question, graph=render_graph(g, ids, paths, shared, rels, clusters, cand),
@@ -1090,6 +1105,8 @@ def answer(question, log=print):
                     think=think)
     except Exception as e:
         log(f"  (answer failed: {type(e).__name__})")
+        _log_metrics({"ts": time.strftime("%Y-%m-%dT%H:%M"), "q": question[:200],
+                      "failed": f"answer {type(e).__name__}"})
         return {"answer": f"Answer generation failed ({type(e).__name__}).", "sources": [],
                 "trace": trace}
     text = clean_citations(text, len(docs))
@@ -1110,6 +1127,14 @@ def answer(question, log=print):
     cited = sorted({int(x) for x in re.findall(r"\[(\d+)\]", text)})
     sources = [fmt_source(i, docs[i - 1]) for i in cited]
     trace["seconds"] = round(time.time() - t0)
+    _log_metrics({
+        "ts": time.strftime("%Y-%m-%dT%H:%M"), "q": question[:200], "type": plan["type"],
+        "entities": len(N), "linked_entities": len(ids), "paths": len(paths), "shared": len(shared),
+        "graph_docs": len(prov), "passages": len(passages), "papers": len(docs), "graph_linked": linked,
+        "anchors": len(anch), "cited_checked": len(vrep),
+        "flag_verifier": sum(1 for r in vrep if str(r.get("verdict", "")).startswith(("no", "partial"))),
+        "flag_gene": gflag, "flag_gap": text.count("the knowledge graph does contain:"),
+        "sources_cited": len(cited), "seconds": trace["seconds"]})
     log(f"Done in {trace['seconds']} s.")
     return {"answer": text, "sources": sources, "trace": trace}
 
