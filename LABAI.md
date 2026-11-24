@@ -68,3 +68,10 @@ Reguła, której system jeszcze nie spełnia, trafia do znanych problemów (todo
 - Zdania-wnioski bez cytatu nie przechodzą weryfikacji.
 - Powtarzające się nazwy społeczności.
 - Migracja na angielski: tools.py, memory.py, code_mode.py; tryb /code nieprzetestowany.
+
+## Przełącznik research/KAG (2026-11-16)
+- /research temat: podobny i świeży raport (podobieństwo >= 0.81, wiek <= 180 dni) -> odpowiedź z biblioteki (KAG),
+  w przeciwnym razie research. /research! temat: zawsze nowy research.
+- Decyzje w data/route_log.jsonl; próg: LABAI_ROUTE_SIM, wiek: LABAI_ROUTE_MAX_DAYS.
+- Encje z grafu NIE decydują: ogólne pojęcia (T cells, metabolic reprogramming) udawały pokrycie tematów nigdy niebadanych.
+- Tematy kalibracyjne w expect.json (_router): po zbadaniu tematu z listy "research" przenieś go do "kag".

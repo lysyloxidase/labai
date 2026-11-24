@@ -220,8 +220,39 @@ class LabAI(ctk.CTk, TkinterDnD.DnDWrapper):
         if not topic or not topic.strip():
             return
         topic = topic.strip()
+        force = topic.startswith("!")          # /research! temat - zawsze nowy research
+        topic = topic.lstrip("!").strip()
+        if not topic:
+            return
+        self.append("You", f"/research{'!' if force else ''} {topic}")
+        if force:
+            self._launch_research(topic)
+            return
+        prev_rb = self.research_btn.cget("text")
+        self.research_btn.configure(state="disabled", text="Sprawdzam…")
+        threading.Thread(target=self._route, args=(topic, prev_rb), daemon=True).start()
+
+    def _route(self, topic, prev_rb):
+        """Przelacznik: temat juz badany -> odpowiedz z biblioteki (KAG), nowy -> research."""
+        try:
+            d = requests.get(f"{API}/route", params={"topic": topic}, timeout=90).json()
+        except Exception as e:
+            d = {"route": "research", "reason": f"Przełącznik niedostępny ({type(e).__name__}) - robię research."}
+        self.after(0, lambda: self._after_route(topic, d, prev_rb))
+
+    def _after_route(self, topic, d, prev_rb):
+        self.research_btn.configure(state="normal", text=prev_rb)
+        if d.get("reason"):
+            self.append("LabAI", d["reason"])
+        if d.get("route") == "kag":
+            prev = self.send_btn.cget("text")
+            self.send_btn.configure(state="disabled", text="KAG…")
+            threading.Thread(target=self.kag_job, args=(topic, prev), daemon=True).start()
+        else:
+            self._launch_research(topic)
+
+    def _launch_research(self, topic):
         deep = self.deep_on.get()
-        self.append("You", f"/research {topic}")
         self.append("LabAI", f"Starting research ({self.level.get()}" +
                   (", full texts)." if deep else ", abstracts).") + " Progress below:")
         self.research_btn.configure(state="disabled", text="Trwa…")

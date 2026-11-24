@@ -510,6 +510,13 @@ def kag_status(job_id: str):
     return JOBS.get(job_id, {"status": "unknown"})
 
 
+@app.get("/route")
+def route(topic: str):
+    """Przelacznik research/KAG dla okna (router.decide)."""
+    import router
+    return router.decide(topic)
+
+
 @app.post("/graph/build")
 def graph_build():
     job_id = uuid.uuid4().hex[:8]

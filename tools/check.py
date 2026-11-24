@@ -145,7 +145,26 @@ def t_metrics():
             kag.METRICS = orig
 
 
-for name, fn in [("pomiary", t_metrics), ("warstwa meta", t_meta), ("znaki relacji", t_signs), ("odzyskiwanie werdyktów", t_verdicts),
+def t_router():
+    import datetime as dt
+    import tempfile
+    import router
+    voc = ["fsp1", "dhodh", "ferroptosis", "senescence", "chemotherapy", "osteoarthritis"]
+    emb = lambda xs: [[float(w in x.lower()) for w in voc] for x in xs]  # noqa: E731
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d)
+            (p / "2026-11-06 - a.md").write_text('---\ntopic: "FSP1 DHODH ferroptosis"\n---\n', encoding="utf-8")
+            (p / "2025-10-01 - b.md").write_text('---\ntopic: "senescence chemotherapy"\n---\n', encoding="utf-8")
+            for topic, want in [("FSP1 DHODH ferroptosis", "kag"), ("senescence chemotherapy", "research"),
+                                ("osteoarthritis", "research")]:
+                r = router.decide(topic, embed=emb, folder=p, today=dt.date(2026, 11, 16), log=False)
+                check(f"przełącznik (atrapa): „{topic}” -> {want}", r["route"] == want, r["reason"])
+    finally:
+        router._CACHE.clear()
+
+
+for name, fn in [("przełącznik", t_router), ("pomiary", t_metrics), ("warstwa meta", t_meta), ("znaki relacji", t_signs), ("odzyskiwanie werdyktów", t_verdicts),
                  ("strażnik luk", t_gaps),
                  ("strażnik cytatów", t_citations), ("ekstrakcja grafu", t_extract), ("kolejka", t_queue)]:
     try:
@@ -160,6 +179,8 @@ if "--cases" in sys.argv:
     if not exp:
         print("  (brak oczekiwań w data/cases/expect.json)")
     for key, rules in exp.items():
+        if key.startswith("_"):
+            continue
         files = sorted(CASES.glob(f"*{key}*.json"))
         if not files:
             check(f"{key}: plik przypadku", False, "nie znaleziono - zapisz go przez kagsave")
@@ -187,6 +208,15 @@ if "--cases" in sys.argv:
             found, f = look(sub)
             print(f"  {'NAPRAWIONE' if found and f else 'ZNANY     '} {key}: (znany problem) ⚠ przy „{sub[:45]}…”")
         print(f"       ({round(time.time() - t0)} s)")
+    routes = exp.get("_router", {})
+    if routes:
+        print("== 4. Przełącznik research/KAG (z modelem embeddingów) ==")
+        import router
+        for want in ("kag", "research"):
+            for topic in routes.get(want, []):
+                d = router.decide(topic, log=False)
+                check(f"przełącznik: „{topic[:45]}…” -> {want}", d["route"] == want,
+                      f"jest {d['route']} (podobieństwo {d.get('sim')})")
 
 print(f"\nWynik: {len(OK)} OK, {len(FAIL)} błędów")
 sys.exit(1 if FAIL else 0)
