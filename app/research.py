@@ -599,6 +599,39 @@ def save_report(topic, report, items, gaps):
     return path
 
 
+def _save_contradictions(pairs, log):
+    """Dopisuje pary sprzecznych ustalen (z DOI) do data/contradictions.jsonl."""
+    if not pairs:
+        return
+    import json as _json
+    import time as _time
+    from pathlib import Path as _Path
+    f = _Path.home() / "labai" / "data" / "contradictions.jsonl"
+    try:
+        f.parent.mkdir(parents=True, exist_ok=True)
+        seen = set()
+        if f.exists():
+            for line in f.read_text(encoding="utf-8").splitlines():
+                try:
+                    r = _json.loads(line)
+                    seen.add(frozenset((r["a"].get("url", ""), r["b"].get("url", ""))))
+                except Exception:
+                    continue
+        added = 0
+        with f.open("a", encoding="utf-8") as fh:
+            for p in pairs:
+                ua, ub = p["a"].get("url", ""), p["b"].get("url", "")
+                if not ua or not ub or frozenset((ua, ub)) in seen:
+                    continue      # bez identyfikatorow pary nie da sie potem rozpoznac
+                seen.add(frozenset((ua, ub)))
+                fh.write(_json.dumps({"ts": _time.strftime("%Y-%m-%d"), **p}, ensure_ascii=False) + "\n")
+                added += 1
+        if added:
+            log(f"  {added} contradiction pair(s) recorded for future answers")
+    except Exception as e:
+        log(f"  (contradictions not saved: {type(e).__name__})")
+
+
 def run(topic, deep, max_docs, index, log, use_own=True, level="szybko"):
     STORE.mkdir(parents=True, exist_ok=True)
     budget_min, n_queries, per_query, max_read, n_seeds = LEVELS.get(level, LEVELS["quick"])
@@ -699,6 +732,7 @@ def run(topic, deep, max_docs, index, log, use_own=True, level="szybko"):
         con = contradictions.find(topic, items, log)
         if con:
             report = report.rstrip() + "\n" + con
+        _save_contradictions(contradictions.LAST_PAIRS, log)   # pary z DOI - KAG ostrzega o sporach
     except Exception as e:
         log(f"(contradiction scan skipped: {e!r})")
     try:
