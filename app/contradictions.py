@@ -96,8 +96,25 @@ def _confirm(topic, a, b, log):
             "context": str(d.get("context", ""))[:300]}
 
 
+LAST_PAIRS = []          # pary z ostatniego skanu, z tytulami i DOI (czyta je research.py)
+
+
+def _ident(items, n):
+    """Tytul i identyfikator pracy o numerze n (numeracja _facts: od 1)."""
+    try:
+        d = items[n - 1][0]
+    except Exception:
+        return {"n": n, "title": "", "url": ""}
+    return {"n": n, "title": (d.get("title") or "")[:200],
+            "url": d.get("url") or (f"https://doi.org/{d['doi']}" if d.get("doi") else ""),
+            "year": str(d.get("year", ""))}
+
+
 def find(topic, items, log=print, max_pairs=40, max_out=10):
-    """Zwraca markdown z sekcja sprzecznosci albo pusty string."""
+    """Zwraca markdown z sekcja sprzecznosci albo pusty string.
+    Pary z tytulami i DOI zostaja w LAST_PAIRS - research.py zapisuje je dla KAG."""
+    global LAST_PAIRS
+    LAST_PAIRS = []
     facts = _facts(items)
     if len(facts) < 25:
         return ""
@@ -144,5 +161,7 @@ def find(topic, items, log=print, max_pairs=40, max_out=10):
     for c in out:
         md.append(f"- **[{c['a']}] vs [{c['b']}]** — {c['summary']}"
                   + (f" _Possible explanation: {c['context']}_" if c["context"] else ""))
+    LAST_PAIRS = [{"topic": topic, "summary": c.get("summary", ""), "context": c.get("context", ""),
+                   "a": _ident(items, c["a"]), "b": _ident(items, c["b"])} for c in out]
     log(f"Confirmed contradictions: {len(out)}")
     return "\n".join(md)
