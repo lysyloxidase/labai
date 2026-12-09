@@ -75,3 +75,25 @@ Reguła, której system jeszcze nie spełnia, trafia do znanych problemów (todo
 - Decyzje w data/route_log.jsonl; próg: LABAI_ROUTE_SIM, wiek: LABAI_ROUTE_MAX_DAYS.
 - Encje z grafu NIE decydują: ogólne pojęcia (T cells, metabolic reprogramming) udawały pokrycie tematów nigdy niebadanych.
 - Tematy kalibracyjne w expect.json (_router): po zbadaniu tematu z listy "research" przenieś go do "kag".
+
+## Pułapki środowiska (2026-12-09, po godzinie diagnozy)
+- `qwen35-rag` (qwen3.5:9b, multimodalny) NIE mieści się na RTX 3060 z num_ctx 65536.
+  Działa z 16384. Objaw: `cudaMalloc failed` mimo ~10 GB wolnego VRAM, w komunikacie slowo "projector".
+- `OLLAMA_MAX_LOADED_MODELS` musi być 2, nie 1: czat i embeddingi działają naprzemiennie,
+  a przy limicie 1 Ollama przeładowuje modele i wyszukiwanie w bibliotece pada z ResponseError.
+  Model embeddingów waży 0,6 GB, więc oba mieszczą się bez problemu.
+- Zadanie harmonogramu "Ollama LabAI" potrafi wystartować w sesji, w której proces jest
+  nieubijalny ("Odmowa dostępu") i blokuje kartę. Do zmiany: "Uruchom tylko gdy użytkownik zalogowany".
+- Docker Desktop nie startuje po restarcie Windows. Bez niego nie ma Qdranta, czyli nie ma
+  ani czatu, ani KAG, ani researchu. Kandydat do zastąpienia natywnym Qdrantem w Ubuntu (oszczędza 2-3 GB RAM).
+- Przy 16 GB RAM Firefox potrafi zająć 5 GB i zagłodzić Ollamę ("failed to allocate buffer" = brak RAM, nie VRAM).
+- Rozróżnienie błędów: `cudaMalloc failed` = VRAM; `cpu_buffer_type_alloc_buffer` = RAM.
+- Start od zera: `labai-start` (tools/start.sh) sprawdza Ollamę, Qdranta i usługę po kolei.
+- W VS Code: "WSL: Connect to WSL", folder ~/labai. Nigdy przez \\wsl$ ani z OneDrive.
+
+## Moduł propozycji przeglądów (app/review_ideas.py)
+Wybór tematów obliczalny, model tylko formułuje tezę. Sygnały: spór (>=2 pary sprzecznych
+ustaleń z raportów), pomost między społecznościami grafu, masa prac w bibliotece, nasycenie
+(istniejące przeglądy z Europe PMC/PubMed). Każda propozycja MUSI mieć spór - propozycje
+budowane z samego pomostu dawały bełkot ("ROS" trafiało w Robot Operating System).
+Uruchomienie: cd ~/labai/app && python3 -u review_ideas.py 5
