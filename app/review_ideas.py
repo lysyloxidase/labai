@@ -150,9 +150,17 @@ def _dedup(papers):
     return out
 
 
-def propose(disp, bridge, papers, sat, llm):
+def _match_topic(topic, words):
+    """Ile slow tematu pokrywa sie z terminami sporu/pomostu."""
+    tw = {w.lower() for w in re.findall(r"[A-Za-z][A-Za-z0-9-]{2,}", topic or "")}
+    return len(tw & {str(w).lower() for w in words})
+
+
+def propose(disp, bridge, papers, sat, llm, topic=None):
     """Jedna propozycja: sygnaly obliczalne -> model formuluje teze."""
     ev = []
+    if topic:
+        ev.append(f"TOPIC THE RESEARCHER ASKED ABOUT: {topic}")
     if disp:
         ev.append(f"UNRESOLVED DISAGREEMENT ({disp['n_pairs']} independent contradictory pairs found "
                   f"across reports on: {', '.join(disp['topics'][:3])}):")
@@ -204,7 +212,7 @@ def render(i, n=None):
     return "\n".join(out)
 
 
-def run(n=5, log=print, min_pairs=2, llm=None, search=None, sat_fns=None, graph=None):
+def run(n=5, log=print, min_pairs=2, llm=None, search=None, sat_fns=None, graph=None, topic=None):
     """Pelny przebieg: sygnaly -> propozycje. Zaleznosci wstrzykiwane (testy bez modelu)."""
     import sys
     sys.path.insert(0, str(Path.home() / "labai" / "app"))
@@ -220,18 +228,29 @@ def run(n=5, log=print, min_pairs=2, llm=None, search=None, sat_fns=None, graph=
     log(f"Spory w bibliotece: {len(disp)} (po >= {min_pairs} pary)")
     br = bridges(graph)
     log(f"Pomosty między obszarami grafu: {len(br)}")
-    if not disp:
+    if topic:
+        # temat od uzytkownika zastepuje wymog sporu: to on nadaje kierunek
+        disp = sorted((d for d in disputes(min_pairs=1)), key=lambda d: -_match_topic(topic, d["terms"]))
+        disp = [d for d in disp if _match_topic(topic, d["terms"])] or [None]
+        br = sorted(br, key=lambda b: -_match_topic(topic, [b["entity"]] + b["communities"]))
+        log(f"Temat: {topic}\n  pasujacych sporow: {sum(1 for d in disp if d)}")
+    elif not disp:
         log("Brak sporow o co najmniej dwoch parach - nie ma z czego budowac propozycji.")
         return []
     ideas, used_bridges = [], []
-    for i, d in enumerate(disp[:n]):          # kazda propozycja opiera sie na sporze
-        terms = set(w.lower() for w in d["terms"])
+    angles = disp[:n] if not topic else (disp + [None] * n)[:n]
+    for i, d in enumerate(angles):            # bez tematu: kazda propozycja opiera sie na sporze
+        terms = set(w.lower() for w in (d["terms"] if d else []))
         b = next((x for x in br if x["entity"] not in used_bridges
                   and x["entity"].lower() not in terms), None)
+        if not d and not b and ideas:
+            break                              # brak nowego katu spojrzenia - lepiej mniej niz blizniaczo
         if b:
             used_bridges.append(b["entity"])
         # zapytanie: terminy sporu + encja pomostu z nazwami laczonych obszarow (kontekst!)
-        query = " ".join(d["terms"][:4] + ([b["entity"]] if b else []))
+        query = topic if topic else " ".join(d["terms"][:4] + ([b["entity"]] if b else []))
+        if topic and b:
+            query = f"{topic} {b['entity']}"
         try:
             papers = [{"title": h["title"], "year": h.get("year", ""), "url": h.get("url", "")}
                       for h in (search(query, 10) or [])]
@@ -240,7 +259,7 @@ def run(n=5, log=print, min_pairs=2, llm=None, search=None, sat_fns=None, graph=
             papers = []
         sat = saturation(query, sat_fns)
         log(f"[{i + 1}/{n}] {query[:60]} — prac: {len(papers)}, istniejących przeglądów: {len(sat)}")
-        idea = propose(d, b, papers, sat, llm)
+        idea = propose(d, b, papers, sat, llm, topic=topic)
         if idea:
             ideas.append(idea)
         else:
@@ -254,5 +273,9 @@ def run(n=5, log=print, min_pairs=2, llm=None, search=None, sat_fns=None, graph=
 if __name__ == "__main__":
     import sys
     cnt = next((int(a) for a in sys.argv[1:] if a.isdigit()), 5)
-    for k, idea in enumerate(run(n=cnt), 1):
+    tp = None
+    if "--topic" in sys.argv:
+        i = sys.argv.index("--topic")
+        tp = " ".join(a for a in sys.argv[i + 1:] if not a.isdigit()) or None
+    for k, idea in enumerate(run(n=cnt, topic=tp), 1):
         print("\n" + render(idea, k))
