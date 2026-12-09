@@ -164,7 +164,47 @@ def t_router():
         router._CACHE.clear()
 
 
-for name, fn in [("przełącznik", t_router), ("pomiary", t_metrics), ("warstwa meta", t_meta), ("znaki relacji", t_signs), ("odzyskiwanie werdyktów", t_verdicts),
+def t_review_ideas():
+    import json as _j
+    import tempfile
+    import review_ideas as rv
+    orig = (rv.REPORTS, rv.COMM, rv.OUT)
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d)
+            (p / "r.md").write_text(
+                '---\ntopic: "senescence and chemoresistance"\n---\n'
+                "- **[1] vs [2]** — The two sources disagree on whether the SASP promotes or suppresses "
+                "chemotherapy efficacy in solid tumors. _Possible explanation: x_\n"
+                "- **[3] vs [4]** — The two sources disagree on whether the SASP suppresses or enhances "
+                "tumor immunity via CD8+ T cells.\n", encoding="utf-8")
+            rv.REPORTS = p
+            disp = rv.disputes(min_pairs=2)
+            check("propozycje: powtarzający się spór zgrupowany", len(disp) == 1 and disp[0]["n_pairs"] == 2,
+                  str([(x["anchor"], x["n_pairs"]) for x in disp]))
+            check("propozycje: kotwicą sporu jest symbol, nie słowo ogólne",
+                  disp and disp[0]["anchor"] == "SASP", str(disp[:1]))
+            rv.COMM = p / "c.json"
+            rv.COMM.write_text(_j.dumps([{"id": 1, "name": "A", "entities": ["SASP"]},
+                                         {"id": 2, "name": "B", "entities": ["GPX4"]}]), encoding="utf-8")
+            N = {"x": {"name": "NRF2", "docs": [1, 2, 3]}, "s": {"name": "SASP", "docs": [1]},
+                 "g": {"name": "GPX4", "docs": [1]}, "h": {"name": "hub", "docs": list(range(50))}}
+            g = {"nodes": N, "edges": {"x": {"s": 1, "g": 1}, "h": {k: 1 for k in N}}}
+            br = rv.bridges(g, min_docs=2, max_degree=3)
+            check("propozycje: pomost łączy dwa obszary, hub odrzucony",
+                  [b["entity"] for b in br] == ["NRF2"], str([b["entity"] for b in br]))
+            sat = rv.saturation("x", [lambda q: [{"title": "A comprehensive review of x", "year": "2025"},
+                                                 {"title": "Original research on x", "year": "2025"},
+                                                 {"title": "An old review of x", "year": "2010"}]])
+            check("propozycje: nasycenie liczy tylko świeże przeglądy", len(sat) == 1, str(sat))
+            rv.OUT = p / "out.jsonl"
+            bad = rv.propose(disp[0], None, [], [], lambda q: "nie jest json")
+            check("propozycje: zła odpowiedź modelu nie tworzy propozycji", bad is None, str(bad))
+    finally:
+        rv.REPORTS, rv.COMM, rv.OUT = orig
+
+
+for name, fn in [("propozycje przeglądów", t_review_ideas), ("przełącznik", t_router), ("pomiary", t_metrics), ("warstwa meta", t_meta), ("znaki relacji", t_signs), ("odzyskiwanie werdyktów", t_verdicts),
                  ("strażnik luk", t_gaps),
                  ("strażnik cytatów", t_citations), ("ekstrakcja grafu", t_extract), ("kolejka", t_queue)]:
     try:
