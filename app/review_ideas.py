@@ -139,6 +139,17 @@ def _llm_json(prompt, llm, log=print):
         return None
 
 
+def _dedup(papers):
+    """Jedna praca = jeden wpis; Qdrant zwraca po kilka fragmentow tego samego dokumentu."""
+    out, seen = [], set()
+    for p in papers:
+        k = re.sub(r"[^a-z0-9]", "", (p.get("title") or "").lower())[:70]
+        if k and k not in seen:
+            seen.add(k)
+            out.append(p)
+    return out
+
+
 def propose(disp, bridge, papers, sat, llm):
     """Jedna propozycja: sygnaly obliczalne -> model formuluje teze."""
     ev = []
@@ -149,6 +160,7 @@ def propose(disp, bridge, papers, sat, llm):
     if bridge:
         ev.append(f"BRIDGE: '{bridge['entity']}' appears in {bridge['docs']} papers and links these "
                   f"separate areas of the library: {', '.join(bridge['communities'])}")
+    papers = _dedup(papers)
     if papers:
         ev.append("KEY PAPERS IN THE LIBRARY:")
         ev += [f"  - {p['title'][:110]} ({p.get('year', '')})" for p in papers[:8]]
@@ -208,15 +220,18 @@ def run(n=5, log=print, min_pairs=2, llm=None, search=None, sat_fns=None, graph=
     log(f"Spory w bibliotece: {len(disp)} (po >= {min_pairs} pary)")
     br = bridges(graph)
     log(f"Pomosty między obszarami grafu: {len(br)}")
+    if not disp:
+        log("Brak sporow o co najmniej dwoch parach - nie ma z czego budowac propozycji.")
+        return []
     ideas, used_bridges = [], []
-    for i in range(n):
-        d = disp[i] if i < len(disp) else None
-        b = next((x for x in br if x["entity"] not in used_bridges), None) if not d or i >= len(disp) // 2 else None
-        if not d and not b:
-            break
+    for i, d in enumerate(disp[:n]):          # kazda propozycja opiera sie na sporze
+        terms = set(w.lower() for w in d["terms"])
+        b = next((x for x in br if x["entity"] not in used_bridges
+                  and x["entity"].lower() not in terms), None)
         if b:
             used_bridges.append(b["entity"])
-        query = " ".join((d["terms"][:4] if d else []) + ([b["entity"]] if b else []))
+        # zapytanie: terminy sporu + encja pomostu z nazwami laczonych obszarow (kontekst!)
+        query = " ".join(d["terms"][:4] + ([b["entity"]] if b else []))
         try:
             papers = [{"title": h["title"], "year": h.get("year", ""), "url": h.get("url", "")}
                       for h in (search(query, 10) or [])]
