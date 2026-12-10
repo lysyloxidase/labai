@@ -894,16 +894,24 @@ def _body(d, chars=1100):
 META_LEAD = re.compile(
     r"^\s*(?:(?:however|moreover|additionally|also|furthermore|notably|thus)\s*,?\s+)?"
     r"(?:according to the (?:knowledge )?graph,?\s*|(?:the |our )?(?:knowledge )?graph\s+(?:also\s+)?"
-    r"(?:suggests|indicates|shows|lists|links|connects|implies|proposes)\s+(?:that\s+)?)", re.I)
-META_TAIL = re.compile(r",\s*(?:though|but|although|whereas)\b[^.;]*\b(?:passages?|library|provided texts?)\b[^.;]*",
+    r"(?:suggests|indicates|shows|lists|links|connects|implies|proposes)\s+(?:that\s+)?"
+    # the same layer about the library: "The library indicates that ...", "The passages show that ..."
+    r"|(?:the |our )?(?:library|passages?|provided texts?|sources?)\s+(?:also\s+)?"
+    r"(?:suggests?|indicates?|shows?|implies|states?|notes?)\s+(?:that\s+)?)", re.I)
+META_TAIL = re.compile(r",\s*(?:though|but|although|whereas|yet)\b[^.;]*\b(?:passages?|library|provided texts?)\b[^.;]*",
                        re.I)
+# "..., yet it does not explicitly define X" - a remark on what the sources lack, not a scientific claim
+META_TAIL_LACK = re.compile(
+    r",\s*(?:though|but|although|whereas|yet)\s+(?:it|they|the (?:library|passages?|sources?|literature))\s+"
+    r"(?:does|do)\s+not\s+(?:explicitly\s+|directly\s+)?"
+    r"(?:define|mention|describe|address|provide|specify|state|explain|report)\b[^.;]*", re.I)
 
 
 def _strip_meta(claim):
     """Strips the meta layer from a claim ('the graph suggests that...', '...though not detailed
     in the provided passages') - the verifier judges scientific content, not descriptions of the graph or passages."""
     c = META_LEAD.sub("", claim.strip())
-    return META_TAIL.sub("", c).strip(" ,;")
+    return META_TAIL_LACK.sub("", META_TAIL.sub("", c)).strip(" ,;")
 
 
 UNVERIFIED_NOTE = " (unverified)"

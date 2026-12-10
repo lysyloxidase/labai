@@ -179,6 +179,15 @@ def t_meta():
     check("verifier: plain sentence unchanged", c == "HIF-1α drives ferroptosis resistance by activating SLC7A11", c)
 
 
+def t_meta_library():
+    c = kag._strip_meta("The library indicates that mitochondrial research focuses on fission, fusion and mitophagy "
+                        "in energy production, yet it does not explicitly define a standard unit for density")
+    check("verifier: library meta layer stripped (lead and 'yet it does not define' tail)",
+          c == "mitochondrial research focuses on fission, fusion and mitophagy in energy production", c)
+    c = kag._strip_meta("Fission promotes smaller organelles, but Drp1 loss does not increase density")
+    check("verifier: scientific 'but ... does not' clause kept", c.endswith("does not increase density"), c)
+
+
 def t_metrics():
     import tempfile
     orig = kag.METRICS
@@ -402,7 +411,7 @@ def t_merge_norm():
 for name, fn in [("verifier: graph only", t_graph_only), ("verifier: missing verdict", t_verify_fail_closed), ("report verification", t_report_verify),
                  ("calculator", t_calc), ("queue after restart", t_queue_recover), ("state saving", t_atomic),
                  ("graph merge", t_merge_norm), ("review ideas", t_review_ideas), ("router", t_router),
-                 ("metrics", t_metrics), ("meta layer", t_meta), ("relation signs", t_signs),
+                 ("metrics", t_metrics), ("meta layer", t_meta), ("meta layer: library", t_meta_library), ("relation signs", t_signs),
                  ("verdict recovery", t_verdicts), ("gap guard", t_gaps),
                  ("citation guard", t_citations), ("graph extraction", t_extract), ("queue", t_queue)]:
     try:
