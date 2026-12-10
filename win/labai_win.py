@@ -15,7 +15,7 @@ from tkinterdnd2 import DND_FILES, TkinterDnD
 
 HERE = Path(__file__).resolve().parent
 CFG = json.loads((HERE / "config.json").read_text(encoding="utf-8"))
-API = "http://localhost:9000"
+API = "http://127.0.0.1:9000"   # IPv4: the service listens on 127.0.0.1 only; Windows "localhost" tries ::1 first
 URL_RE = re.compile(r"https?://[^\s\)\]>\"']+")
 VAULT_WIN = str(HERE / "vault")
 EXTS = (".pdf", ".docx", ".xlsx", ".xls", ".csv", ".tsv", ".txt", ".md",
