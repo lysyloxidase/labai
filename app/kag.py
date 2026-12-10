@@ -927,6 +927,22 @@ def _mark(sentence, note):
     return (s[:m.start()] + note + s[m.start():]) if m else s + note
 
 
+GRAPH_ONLY = re.compile(r"\s*\(graph only[^)]*\)", re.I)
+
+
+def cited_part(sentence):
+    """The part of a sentence the verifier must check: list items or clauses marked
+    "(graph only...)" are dropped, everything else - with its citations - stays. Before this, any
+    sentence containing "graph only" skipped verification entirely, so "X [1], Y [3] and Z (graph only)"
+    let the cited claims about X and Y through unchecked."""
+    if "graph only" not in sentence.lower():
+        return sentence
+    marked = GRAPH_ONLY.sub("\x00", sentence)
+    segs = re.split(r"(,\s+|;\s+|\s+(?:and|or)\s+)", marked)
+    keep = [seg for seg in segs[::2] if "\x00" not in seg and seg.strip()]
+    return ", ".join(x.strip() for x in keep).replace("\x00", "")
+
+
 def verify_sentences(text, docs, log, max_items=12):
     """Every cited sentence is compared with ALL its cited passages (each given once);
     unsupported ones get ⚠ with the name of the missing detail, so the alarm can be checked
@@ -934,18 +950,18 @@ def verify_sentences(text, docs, log, max_items=12):
     '(unverified)' - it never passes as supported. Returns (text, number of ⚠, report);
     in the report the verdict 'unchecked' = not checked."""
     parts = re.split(r"(?<=[.!?])(\s+)", text)
-    cand = [i for i, s in enumerate(parts)
-            if re.search(r"\[\d+\]", s) and "graph only" not in s.lower()
-            and len(_strip_meta(re.sub(r"\[\d+\]", "", s))) >= 25]
+    src = {i: cited_part(s) for i, s in enumerate(parts)}
+    cand = [i for i, s in src.items()
+            if re.search(r"\[\d+\]", s) and len(_strip_meta(re.sub(r"\[\d+\]", "", s))) >= 25]
     sents, over = cand[:max_items], cand[max_items:]
     if not sents:
         return text, 0, []
     claims, used = [], []
     for k, i in enumerate(sents, 1):
-        nums = sorted({int(x) for x in re.findall(r"\[(\d+)\]", parts[i])
+        nums = sorted({int(x) for x in re.findall(r"\[(\d+)\]", src[i])
                        if 1 <= int(x) <= len(docs)})[:4]
         used += [m for m in nums if m not in used]
-        claim = _strip_meta(re.sub(r"\[\d+\]", "", parts[i]))
+        claim = _strip_meta(re.sub(r"\[\d+\]", "", src[i]))
         claims.append(f"S{k} (cites {', '.join(f'[{m}]' for m in nums)}): {claim}")
     # the title is evidence too - the answering model saw it, so the verifier must as well
     passages = "\n\n".join(

@@ -253,6 +253,21 @@ def t_review_ideas():
         rv.REPORTS, rv.COMM, rv.OUT = orig
 
 
+def t_graph_only():
+    docs = [{"title": "Olaparib", "year": "2024", "chunks": ["Olaparib represses SLC7A11 in ovarian cancer."]}]
+    text = "Olaparib cures every cancer in all humans [1], and NOX4 drives ROS (graph only)."
+    orig = kag._llm
+    seen = []
+    kag._llm = lambda prompt, **k: seen.append(prompt) or '{"S1": {"verdict": "no", "missing": "cures"}}'
+    try:
+        out, n, rep = kag.verify_sentences(text, docs, lambda m: None)
+        check("verifier: cited part of a 'graph only' sentence is still checked", n == 1 and "⚠" in out, out)
+        check("verifier: the 'graph only' clause is not sent as a claim",
+              seen and "NOX4" not in seen[0].split("CLAIMS")[-1], seen[0][-300:] if seen else "no call")
+    finally:
+        kag._llm = orig
+
+
 def t_verify_fail_closed():
     docs = [{"title": "Olaparib and ferroptosis", "year": "2024",
              "chunks": ["Olaparib induces ferroptosis in ovarian cancer cells."]}]
@@ -384,7 +399,7 @@ def t_merge_norm():
           and gm._distinguishing("TNF", "TNF-α") and not gm._distinguishing("β-catenin", "beta-catenin"))
 
 
-for name, fn in [("verifier: missing verdict", t_verify_fail_closed), ("report verification", t_report_verify),
+for name, fn in [("verifier: graph only", t_graph_only), ("verifier: missing verdict", t_verify_fail_closed), ("report verification", t_report_verify),
                  ("calculator", t_calc), ("queue after restart", t_queue_recover), ("state saving", t_atomic),
                  ("graph merge", t_merge_norm), ("review ideas", t_review_ideas), ("router", t_router),
                  ("metrics", t_metrics), ("meta layer", t_meta), ("relation signs", t_signs),
