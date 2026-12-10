@@ -308,6 +308,37 @@ def t_verify_fail_closed():
         kag._llm = orig
 
 
+def t_verify_uncited():
+    docs = [{"title": "Olaparib and ferroptosis", "year": "2024",
+             "chunks": ["Olaparib induces ferroptosis in ovarian cancer cells."]}]
+    text = ("Olaparib induces ferroptosis in ovarian cancer cells [1]. "
+            "This effect was also confirmed in patients in a large phase III trial. "
+            "The library does not address dosing in children.")
+    seen = []
+    orig = kag._llm
+    try:
+        kag._llm = lambda p, **k: (seen.append(p), '{"S1": {"verdict": "yes"}, '
+                                   '"S2": {"verdict": "no", "missing": "phase III trial"}}')[1]
+        out, n, rep = kag.verify_sentences(text, docs, lambda m: None)
+    finally:
+        kag._llm = orig
+    check("verifier: uncited factual sentence checked against the neighbouring passage",
+          "has no citation; check it against [1]" in seen[0] and n == 1
+          and "trial ⚠ (no citation, not in the passages: phase III trial)." in out, out)
+    check("verifier: 'library does not address' sentence is not sent for checking",
+          "dosing in children" not in seen[0] and rep[-1].get("uncited"), seen[0][-300:])
+
+
+def t_abstain():
+    ok, no, un = {"verdict": "yes"}, {"verdict": "no"}, {"verdict": "unchecked"}
+    check("abstain: no passages", kag.should_abstain([], 0)[0])
+    check("abstain: nothing confirmed", kag.should_abstain([no, un], 5)[0])
+    check("abstain: mostly unsupported", kag.should_abstain([ok, no, no, un], 5)[0])
+    check("abstain: half supported still answers", not kag.should_abstain([ok, ok, no, un], 5)[0])
+    check("answer prompt asks to mark interpretations and hypotheses",
+          "(interpretation)" in kag.ANSWER and "(hypothesis)" in kag.ANSWER)
+
+
 def t_report_verify():
     import verify as vm
     orig = vm.check_one
@@ -453,7 +484,7 @@ def t_graph_conflict():
     check("graph: extraction refuses AI reports", r == 0 and "Skipped" in logs[0], logs)
 
 
-for name, fn in [("graph conflicts", t_graph_conflict), ("verifier: graph only", t_graph_only), ("verifier: missing verdict", t_verify_fail_closed), ("report verification", t_report_verify),
+for name, fn in [("graph conflicts", t_graph_conflict), ("verifier: graph only", t_graph_only), ("verifier: missing verdict", t_verify_fail_closed), ("verifier: uncited", t_verify_uncited), ("abstention", t_abstain), ("report verification", t_report_verify),
                  ("calculator", t_calc), ("queue after restart", t_queue_recover), ("state saving", t_atomic),
                  ("graph merge", t_merge_norm), ("review ideas", t_review_ideas), ("router", t_router),
                  ("metrics", t_metrics), ("meta layer", t_meta), ("meta layer: library", t_meta_library), ("relation signs", t_signs),

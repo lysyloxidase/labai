@@ -742,6 +742,8 @@ Rules:
 - If the question asks which or what kinds of things, list every candidate of the class asked about found in the passages or in the graph, marking those found only in the graph as "(graph only)". Never list entities marked "NOT of that class" as members of the class.
 - Never say the library lacks something that appears in the KNOWLEDGE GRAPH section; say it appears in the graph but not in the passages.
 - Cite each passage in its own brackets, e.g. [3][6], never [3, 6].
+- Keep facts, interpretations and hypotheses apart: a sentence that goes beyond what a passage states (your inference, a proposed mechanism, a link you connect yourself) must end with "(interpretation)" or, if it is speculative, "(hypothesis)", before its citations.
+- If the passages do not answer the question, say so plainly instead of answering from general knowledge.
 - Finish with one sentence on what the library does NOT answer about this specific question.
 Write in English, plain prose, no headings, at most 350 words."""
 
@@ -977,16 +979,30 @@ def verify_sentences(text, docs, log, max_items=12):
     src = {i: cited_part(s) for i, s in enumerate(parts)}
     cand = [i for i, s in src.items()
             if re.search(r"\[\d+\]", s) and len(_strip_meta(re.sub(r"\[\d+\]", "", s))) >= 25]
-    sents, over = cand[:max_items], cand[max_items:]
+    # Factual sentences WITHOUT a citation are checked too, against the passages cited by the
+    # nearest cited sentence: an uncited claim was never passed silently as evidence-backed.
+    def cites(i):
+        return sorted({int(x) for x in re.findall(r"\[(\d+)\]", src[i]) if 1 <= int(x) <= len(docs)})[:4]
+    near = {}
+    for i, s in src.items():
+        if (i in cand or not s.strip() or "graph only" in parts[i].lower() or GAP.search(s)
+                or s.rstrip().endswith("?") or len(_strip_meta(s)) < 40):
+            continue
+        prev = [j for j in cand if j < i and cites(j)]
+        nxt = [j for j in cand if j > i and cites(j)]
+        if prev or nxt:
+            near[i] = cites(prev[-1] if prev else nxt[0])
+    sents = cand[:max_items] + sorted(near)[:max(0, max_items - len(cand))]
+    over = cand[max_items:] + sorted(near)[max(0, max_items - len(cand)):]
     if not sents:
         return text, 0, []
     claims, used = [], []
     for k, i in enumerate(sents, 1):
-        nums = sorted({int(x) for x in re.findall(r"\[(\d+)\]", src[i])
-                       if 1 <= int(x) <= len(docs)})[:4]
+        nums = near.get(i) or cites(i)
         used += [m for m in nums if m not in used]
         claim = _strip_meta(re.sub(r"\[\d+\]", "", src[i]))
-        claims.append(f"S{k} (cites {', '.join(f'[{m}]' for m in nums)}): {claim}")
+        how = "has no citation; check it against" if i in near else "cites"
+        claims.append(f"S{k} ({how} {', '.join(f'[{m}]' for m in nums)}): {claim}")
     # the title is evidence too - the answering model saw it, so the verifier must as well
     passages = "\n\n".join(
         f"[{m}] {docs[m - 1]['title'][:160]}"
@@ -1015,8 +1031,12 @@ def verify_sentences(text, docs, log, max_items=12):
         missing = " ".join(str(v.get("missing", "") or "").split())[:80]
         cls = verdict_class(verdict)
         report.append({"claim": parts[i].strip(), "verdict": verdict if cls != "unchecked" else "unchecked",
-                       "missing": missing})
-        if cls == "flag":
+                       "missing": missing, **({"uncited": True} if i in near else {})})
+        if cls == "flag" and i in near:
+            parts[i] = _mark(parts[i], " ⚠ (no citation, not in the passages"
+                             + (f": {missing})" if missing else ")"))
+            flagged += 1
+        elif cls == "flag":
             parts[i] = _mark(parts[i], f" ⚠ (not in source: {missing})" if missing else " ⚠")
             flagged += 1
         elif cls == "unchecked":
@@ -1038,6 +1058,26 @@ def verify_sentences(text, docs, log, max_items=12):
 
 
 _VRAW = ""
+
+# Provisional threshold (6 logged answers, failure share 0-0.5): recalibrate on annotated data
+# from kag_metrics.jsonl ("abstained" is logged) - see ROADMAP.md.
+ABSTAIN_SHARE = float(os.environ.get("LABAI_ABSTAIN", "0.6"))
+
+
+def should_abstain(vrep, n_docs):
+    """Too little support to answer: no passages, no sentence confirmed, or the share of
+    unsupported + unverified sentences above ABSTAIN_SHARE. Returns (bool, reason)."""
+    if not n_docs:
+        return True, "no passages were found in the library"
+    if not vrep:
+        return True, "the answer cites no passage"
+    ok = sum(1 for r in vrep if verdict_class(r.get("verdict")) == "ok")
+    bad = len(vrep) - ok
+    if not ok:
+        return True, "not a single sentence is confirmed by its passages"
+    if bad / len(vrep) > ABSTAIN_SHARE:
+        return True, f"{bad} of {len(vrep)} checked sentences are unsupported or unverified"
+    return False, ""
 
 
 def _parse_verdicts(raw):
@@ -1191,6 +1231,11 @@ def answer(question, log=print):
     log("Verifying cited sentences…")
     answer_raw = text
     text, trace["flagged"], vrep = verify_sentences(text, docs, log)
+    abstain, why_abstain = should_abstain(vrep, len(docs))
+    if abstain:
+        log(f"Abstaining: {why_abstain}")
+        text = (f"**Insufficient evidence — no reliable answer.** {why_abstain[0].upper() + why_abstain[1:]}. "
+                "The draft below is kept only to show what the library contains; do not rely on it.\n\n" + text)
     _save_case(question, answer_raw, docs, vrep, prompt)
     known = [N[x]["name"] for x in dict.fromkeys(
         [y for p in paths for y in p[1:-1]] + [v for v, _ in shared] + relevant) if x not in ids]
@@ -1214,7 +1259,7 @@ def answer(question, log=print):
         "cited_unchecked": sum(1 for r in vrep if r.get("verdict") == "unchecked"),
         "flag_verifier": sum(1 for r in vrep if verdict_class(r.get("verdict")) == "flag"),
         "flag_gene": gflag, "flag_gap": text.count("the knowledge graph does contain:"),
-        "sources_cited": len(cited), "seconds": trace["seconds"]})
+        "sources_cited": len(cited), "abstained": abstain, "seconds": trace["seconds"]})
     log(f"Done in {trace['seconds']} s.")
     return {"answer": text, "sources": sources, "trace": trace}
 
