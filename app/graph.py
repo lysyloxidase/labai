@@ -2,6 +2,7 @@
 import json
 import os
 import re
+import unicodedata
 from datetime import date
 from pathlib import Path
 
@@ -41,21 +42,27 @@ def extract(text, title):
         "Rules: 5-12 entities; short singular names in English, using the standard symbol for proteins, "
         "genes and compounds (GPX4, TP53, cisplatin); relations only between the listed entities; "
         "invent nothing.\n"
-        "Each relation is [A, phrase, B, effect]:\n"
+        "Each relation is [A, phrase, B, effect, quote, context]:\n"
         "- phrase: a precise verb or 2-4 word phrase from the text ('deubiquitinates', "
         "'represses transcription of', 'confers resistance to');\n"
         "- effect: \"+\" if A increases the amount, activity or occurrence of B; \"-\" if A decreases "
         "it (inhibits, suppresses, degrades, protects against, confers resistance to, treats); "
         "\"0\" if the relation has no direction (binds, is a type of, correlates with, is a biomarker of).\n"
+        "- quote: the sentence from the TEXT that states the relation, copied word for word "
+        "(at most 300 characters); a relation you cannot quote must not be listed;\n"
+        "- context: {\"species\": \"\", \"tissue\": \"cell type, tissue or organ\", \"model\": \"in vitro, "
+        "in vivo, human or in silico\", \"dose\": \"\", \"time\": \"\"} - only what the text states, "
+        "empty strings otherwise.\n"
         "Prefer directional relations; use 'regulates' or 'associated with' only when the text gives "
         "no direction. If an entity belongs to a class that is also listed (olaparib and PARP "
         "inhibitor), add [member, \"is a type of\", class, \"0\"].\n"
         'Reply with JSON only: {"entities": [{"name": "...", "type": "...", "description": "one sentence"}], '
-        '"relations": [["A", "phrase", "B", "+"]]}\n\n'
+        '"relations": [["A", "phrase", "B", "+", "quote", {"species": "", "tissue": "", "model": "", '
+        '"dose": "", "time": ""}]]}\n\n'
         f"TITLE: {title}\n\nTEXT:\n{text[:18000]}")
     gm = os.environ.get("LABAI_GRAPH_MODEL", MODEL)       # separate model for extraction only
     think = os.environ.get("LABAI_GRAPH_THINK") == "1"    # reasoning (thinking) mode
-    opts = {"temperature": 0.1, "num_predict": 4000 if think else 1400}
+    opts = {"temperature": 0.1, "num_predict": 4000 if think else 2400}   # quotes need room
     if gm != MODEL:
         opts["num_ctx"] = 8192           # other model: explicit context, its default is often too short
     r = ollama.Client(host=OLLAMA, timeout=420 if think else 180).chat(
@@ -70,8 +77,15 @@ def extract(text, title):
                          "description": str(e.get("description") or e.get("opis")  # pl-ok: older prompt key
                                             or "").strip()[:300]})
     names = {e["name"].lower() for e in ents}
+    flat = _norm(text[:18000])
+    ev, dropped = {}, 0
     for r3 in data.get("relations") or []:
-        if isinstance(r3, list) and len(r3) in (3, 4) and all(isinstance(x, str) for x in r3):
+        if not isinstance(r3, list) or len(r3) < 3:
+            continue
+        quote = r3[4].strip() if len(r3) > 4 and isinstance(r3[4], str) else ""
+        ctx = r3[5] if len(r3) > 5 and isinstance(r3[5], dict) else {}
+        r3 = r3[:4]
+        if len(r3) in (3, 4) and all(isinstance(x, str) for x in r3):
             a, rel, b = (x.strip()[:80] for x in r3[:3])
             eff = r3[3].strip().lower() if len(r3) == 4 else ""
             s = (1 if eff.startswith(("+", "pos", "incr", "up"))
@@ -85,7 +99,27 @@ def extract(text, title):
                 rel += " (+)" if s > 0 else " (−)"   # effect sign in the note, read by KAG
             if a.lower() in names and b.lower() in names and a.lower() != b.lower():
                 rels.append([a, rel, b])
-    return ents, rels
+                # evidence counts only if the quote really is in the paper (no paraphrase, no invention)
+                ok = len(_norm(quote)) >= 20 and _norm(quote) in flat
+                dropped += bool(quote) and not ok
+                ev[(a, rel, b)] = {
+                    "quote": " ".join(quote.split())[:300] if ok else "",
+                    "context": {k: " ".join(str(v).split())[:60] for k, v in ctx.items()
+                                if k in CONTEXT_KEYS and str(v).strip()}}
+    if dropped:
+        print(f"  ({dropped} quote(s) not found verbatim in the text - relation kept without evidence)")
+    return ents, rels, ev
+
+
+CONTEXT_KEYS = ("species", "tissue", "model", "dose", "time")
+
+
+def _norm(t):
+    """Case, whitespace, hyphen/dash and quote variants do not make a quote non-verbatim."""
+    t = unicodedata.normalize("NFKC", t).lower()
+    t = re.sub(r"[\u2010-\u2015\u2212-]", "-", t)
+    t = re.sub(r"[\u2018\u2019\u201c\u201d\"']", "", t)
+    return " ".join(re.sub(r"-\s+", "-", t).split())
 
 def upsert_entity(ent, source_note, relations):
     """Entity note: type, description, relations (no duplicates), number of sources."""
@@ -99,7 +133,7 @@ def upsert_entity(ent, source_note, relations):
     txt = path.read_text(encoding="utf-8")
     existing = set(txt.splitlines())
     new_links = []
-    for a, rel, b in relations:
+    for a, rel, b in (r[:3] for r in relations):
         if a == ent["name"]:
             line = f"- {rel} → [[{safe(b)}|{b}]]"
         else:
@@ -116,7 +150,17 @@ def upsert_entity(ent, source_note, relations):
     path.write_text(txt, encoding="utf-8")
 
 
-def write_source_note(title, meta, ents, rels):
+def _evidence(e):
+    """Indented lines under a relation in the source note: the verbatim quote and the context."""
+    if not e:
+        return ""
+    out = f"  > \"{e['quote']}\"\n" if e.get("quote") else "  > (no verbatim evidence)\n"
+    if e.get("context"):
+        out += "  context: " + "; ".join(f"{k}: {v}" for k, v in e["context"].items()) + "\n"
+    return out
+
+
+def write_source_note(title, meta, ents, rels, ev=None):
     """Document note: metadata + list of entities as wikilinks."""
     SRC_NOTES.mkdir(parents=True, exist_ok=True)
     note = safe(title)
@@ -129,7 +173,8 @@ def write_source_note(title, meta, ents, rels):
     body += "## Entities\n" + "".join(f"- [[{safe(e['name'])}|{e['name']}]] ({e['type']})\n" for e in ents)
     if rels:
         body += "\n## Relations\n" + "".join(
-            f"- [[{safe(a)}|{a}]] — {rel} → [[{safe(b)}|{b}]]\n" for a, rel, b in rels)
+            f"- [[{safe(a)}|{a}]] — {rel} → [[{safe(b)}|{b}]]\n" + _evidence((ev or {}).get((a, rel, b)))
+            for a, rel, b in rels)
     if meta.get("url"):
         body += f"\n{meta['url']}\n"
     path.write_text(head + body, encoding="utf-8")
@@ -148,7 +193,7 @@ def process_file(md_path, meta, log):
     text = md_path.read_text(encoding="utf-8")
     log(f"Analysing: {title[:70]}…")
     try:
-        ents, rels = extract(text, title)
+        ents, rels, ev = extract(text, title)
     except Exception as e:
         log(f"  (failed: {e})")
         return 0
@@ -157,7 +202,7 @@ def process_file(md_path, meta, log):
         st[key] = True
         _save_state(st)
         return 0
-    note = write_source_note(title, meta, ents, rels)
+    note = write_source_note(title, meta, ents, rels, ev)
     for e in ents:
         upsert_entity(e, note, [r for r in rels if e["name"] in (r[0], r[2])])
     log(f"  entities: {len(ents)}, relations: {len(rels)}")

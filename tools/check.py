@@ -134,13 +134,25 @@ def t_extract():
         def chat(self, **kw):
             msg = type("M", (), {"content": json.dumps({
                 "entities": [{"name": "A", "type": "x", "opis": ""}, {"name": "B", "type": "x", "opis": ""}],  # pl-ok: legacy model key the parser still accepts
-                "relations": [["A", "treats", "B", "+"], ["B", "shapes", "A", "+"]]})})()
+                "relations": [["A", "treats", "B", "+", "A  treats\nB in mouse liver.", {"species": "mouse", "dose": " "}],
+                              ["B", "shapes", "A", "+", "B shapes A strongly in all tissues."]]})})()
             return type("R", (), {"message": msg})()
 
     orig, graph.ollama.Client = graph.ollama.Client, FakeOllama
     env = {k: os.environ.pop(k) for k in ("LABAI_GRAPH_MODEL", "LABAI_GRAPH_THINK") if k in os.environ}
     try:
-        rels = {(a, b): rel for a, rel, b in graph.extract("A treats B. B shapes A.", "test")[1]}
+        import contextlib
+        import io
+        with contextlib.redirect_stdout(io.StringIO()):
+            _, rl, ev = graph.extract("Intro. A treats B in mouse liver. B shapes A.", "test")
+        rels = {(a, b): rel for a, rel, b in rl}
+        e1, e2 = ev[tuple(rl[0])], ev[tuple(rl[1])]
+        check("extraction: verbatim quote kept (whitespace ignored), context kept, empty fields dropped",
+              e1["quote"] == "A treats B in mouse liver." and e1["context"] == {"species": "mouse"}, str(e1))
+        check("extraction: quote not found in the text is not stored as evidence", e2["quote"] == "", str(e2))
+        note = graph._evidence(e1) + graph._evidence(e2)
+        check("extraction: source note shows quote, context and missing evidence",
+              '> "A treats B in mouse liver."' in note and "species: mouse" in note and "no verbatim evidence" in note, note)
         check("extraction: 'treats' saved with minus", rels.get(("A", "B"), "").endswith("(−)"), str(rels))
         check("extraction: 'shapes' saved without sign", "(" not in rels.get(("B", "A"), "("), str(rels))
     finally:
