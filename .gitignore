@@ -12,3 +12,18 @@
 !data/cases/
 !data/cases/*.json
 !LABAI.md
+
+# potok danych i odtwarzalnosc srodowiska
+!docker/
+!docker/docker-compose.yml
+!index/
+!index/*.py
+!ingest/
+!ingest/*.py
+!rag/
+!rag/*.py
+!requirements.txt
+!Modelfile
+!.env.example
+!README.md
+!LICENSE
