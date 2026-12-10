@@ -141,8 +141,11 @@ def process_file(md_path, meta, log):
     key = str(md_path)
     if st.get(key):
         return 0
-    text = md_path.read_text(encoding="utf-8")
     title = meta.get("title") or md_path.stem
+    if meta.get("kind") == "report" or re.match(r"(?i)(?:RAPORT|REPORT)\b", title):  # pl-ok
+        log(f"Skipped (AI report, not evidence): {title[:70]}")
+        return 0
+    text = md_path.read_text(encoding="utf-8")
     log(f"Analysing: {title[:70]}…")
     try:
         ents, rels = extract(text, title)

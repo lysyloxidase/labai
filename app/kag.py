@@ -116,6 +116,8 @@ def fix_sign(phrase, s):
 
 def edge_sign(g, u, v):
     """Sign of the relation u -> v: explicit from extraction, or from the lexicon for old labels."""
+    if (u, v) in g.get("conflict", {}):
+        return None                 # papers disagree: no single sign
     s = g["sign"].get((u, v))
     return s if s is not None else lex_sign(g["edges"].get(u, {}).get(v, ""))
 
@@ -132,6 +134,10 @@ def _family(k):
 # ---------------------------------------------------------------- graph
 
 _G = {"t": 0.0, "data": None}
+
+
+# AI-written research reports are not evidence: they never enter the knowledge graph.
+REPORT_NOTE = re.compile(r"(?i)^(?:RAPORT|REPORT)\b")  # pl-ok: legacy title prefix
 
 
 def load_graph(max_age=600):
@@ -195,14 +201,23 @@ def load_graph(max_age=600):
     edges = defaultdict(dict)       # edges[u][v] = relation label "u <label> v"
 
     sign = {}                       # (u, v) -> +1 / -1, when extraction recorded the effect sign
+    seen = defaultdict(dict)        # (u, v) -> {sign: label}; every signed claim is kept
+    conflict = {}                   # (u, v) -> {+1: label, -1: label} when papers disagree
 
     def add(u, v, lab, s=None):
         if not u or not v or u == v:
             return
         if s is not None:           # a signed relation wins over old unsigned labels
-            sign[(u, v)] = s
-            edges[u][v] = lab
-        elif (u, v) not in sign and (lab or v not in edges[u]):
+            seen[(u, v)].setdefault(s, lab)
+            if len(seen[(u, v)]) > 1:   # opposite effects reported: keep both, never overwrite
+                conflict[(u, v)] = dict(seen[(u, v)])
+                sign.pop((u, v), None)
+                edges[u][v] = (f"{seen[(u, v)][1]} (contested: {seen[(u, v)][-1]} "
+                               f"in other papers)")
+            else:
+                sign[(u, v)] = s
+                edges[u][v] = lab
+        elif (u, v) not in seen and (lab or v not in edges[u]):
             edges[u][v] = lab or edges[u].get(v, "")
         edges[v].setdefault(u, "")
 
@@ -233,7 +248,8 @@ def load_graph(max_age=600):
                     add(own, resolve(targets[0]), lab, s)
         sb = re.search(r"## Sources\n(.*?)(?=\n## |\Z)", t, re.S)
         if sb:
-            nodes[sid]["docs"] = [x.strip() for x in LINK.findall(sb.group(1))][:300]
+            nodes[sid]["docs"] = [x.strip() for x in LINK.findall(sb.group(1))
+                                  if not REPORT_NOTE.match(x.strip())][:300]
 
     for s, head in canon.items():
         if s != head:
@@ -254,7 +270,7 @@ def load_graph(max_age=600):
     generic = {sid for sid, n in nodes.items() if _compact(n["name"]) in GENERIC}
     data = {"nodes": nodes, "edges": edges, "deg": deg, "compact": compact,
             "generic": generic, "n_edges": sum(deg.values()) // 2, "srcurl": srcurl,
-            "sign": sign}
+            "sign": sign, "conflict": conflict}
     _G.update(t=time.time(), data=data)
     return data
 

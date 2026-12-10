@@ -235,8 +235,7 @@ def graph_sources():
         authors = lines[1].strip() if len(lines) > 1 else ""
         url = next((l.strip() for l in lines[:4] if l.startswith("http")), "")
         sources.append((md, {"title": title, "authors": authors, "kind": "publication", "url": url}))
-    for md in sorted(REPORTS.glob("*.md")):
-        sources.append((md, {"title": f"RAPORT {md.stem}", "kind": "report"}))  # pl-ok: "RAPORT" title prefix is matched by kag/research
+    # AI research reports (REPORTS) are deliberately left out: they are not evidence.
     return sources
 
 

@@ -410,7 +410,39 @@ def t_merge_norm():
           and gm._distinguishing("TNF", "TNF-α") and not gm._distinguishing("β-catenin", "beta-catenin"))
 
 
-for name, fn in [("verifier: graph only", t_graph_only), ("verifier: missing verdict", t_verify_fail_closed), ("report verification", t_report_verify),
+def t_graph_conflict():
+    import tempfile
+    import graph
+    old = (kag.NOTES, kag.SOURCES, dict(kag._G))
+    with tempfile.TemporaryDirectory() as d:
+        n, s = Path(d) / "graf", Path(d) / "src"
+        n.mkdir(); s.mkdir()
+        (n / "AMPK.md").write_text("# AMPK\n\n## Links\n- activates (+) → [[ULK1|ULK1]]\n"
+                                   "- activates (+) → [[PGC1A|PGC1A]]\n\n## Sources\n- [[Paper one]]\n"
+                                   "- [[RAPORT ferroptosis]]\n", encoding="utf-8")  # pl-ok
+        (n / "ULK1.md").write_text("# ULK1\n\n## Links\n- [[AMPK|AMPK]] → inhibits (−)\n", encoding="utf-8")
+        (n / "PGC1A.md").write_text("# PGC1A\n", encoding="utf-8")
+        kag.NOTES, kag.SOURCES = n, s
+        kag._G.update(data=None, t=0)
+        try:
+            g = kag.load_graph(max_age=0)
+        finally:
+            kag.NOTES, kag.SOURCES = old[0], old[1]
+            kag._G.clear(); kag._G.update(old[2])
+    lab = g["edges"]["AMPK"]["ULK1"]
+    check("graph: opposite effects kept as a contested edge, not overwritten",
+          ("AMPK", "ULK1") in g["conflict"] and "activates" in lab and "inhibits" in lab
+          and kag.edge_sign(g, "AMPK", "ULK1") is None, lab)
+    check("graph: uncontested signed edge unchanged",
+          kag.edge_sign(g, "AMPK", "PGC1A") == 1 and ("AMPK", "PGC1A") not in g["conflict"])
+    check("graph: AI report notes are not used as sources", g["nodes"]["AMPK"]["docs"] == ["Paper one"],
+          g["nodes"]["AMPK"]["docs"])
+    logs = []
+    r = graph.process_file(Path(d) / "x.md", {"title": "REPORT x", "kind": "report"}, logs.append)
+    check("graph: extraction refuses AI reports", r == 0 and "Skipped" in logs[0], logs)
+
+
+for name, fn in [("graph conflicts", t_graph_conflict), ("verifier: graph only", t_graph_only), ("verifier: missing verdict", t_verify_fail_closed), ("report verification", t_report_verify),
                  ("calculator", t_calc), ("queue after restart", t_queue_recover), ("state saving", t_atomic),
                  ("graph merge", t_merge_norm), ("review ideas", t_review_ideas), ("router", t_router),
                  ("metrics", t_metrics), ("meta layer", t_meta), ("meta layer: library", t_meta_library), ("relation signs", t_signs),
