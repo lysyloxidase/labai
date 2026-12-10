@@ -25,5 +25,6 @@
 !Modelfile
 !.env.example
 !README.md
+!ROADMAP.md
 !LICENSE
 app/code_mode.py
