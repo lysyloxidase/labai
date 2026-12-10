@@ -57,5 +57,5 @@ against.
 ## Status
 
 Working, actively developed, single user. All code — comments, messages,
-prompts — is in English; `tools/check.py` enforces it. `LABAI.md` is the
-working log, in Polish: environment pitfalls, design decisions, open problems.
+prompts, docs and commit messages — is in English; `tools/check.py` enforces it.
+`LABAI.md` is the working log: environment pitfalls, design decisions, open problems.

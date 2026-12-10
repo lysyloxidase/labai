@@ -1,4 +1,4 @@
-# w historii tylko kod, narzedzia i przypadki testowe; dane, vault, kopie i sekrety - nigdy
+# history holds only code, tools and docs; data, vault, backups and secrets - never
 *
 !.gitignore
 !app/
@@ -6,12 +6,13 @@
 !tools/
 !tools/*.py
 !tools/*.sh
+!tools/commit-msg
 !win/
 !win/labai_win.py
-# data/cases zostaje lokalnie: przypadki zawieraja doslowne fragmenty prac (prawo autorskie)
+# data/cases stays local: the cases contain verbatim passages of papers (copyright)
 !LABAI.md
 
-# potok danych i odtwarzalnosc srodowiska
+# data pipeline and environment reproducibility
 !docker/
 !docker/docker-compose.yml
 !index/

@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# git commit-msg hook: commit messages must be in English (see LABAI.md, rule 10).
+# Install: ln -s ../../tools/commit-msg .git/hooks/commit-msg
+exec python3 "$(git rev-parse --show-toplevel)/tools/lang_check.py" --message "$1"

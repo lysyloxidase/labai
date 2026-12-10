@@ -1,104 +1,107 @@
-# LabAI — zasady projektu (stan: 2026-11-16)
+# LabAI — project rules (as of 2026-12-10)
 
-## Czym jest
-Lokalny asystent badań biomedycznych. WSL2 Ubuntu, i5-12400F, 16 GB RAM, RTX 3060 12 GB.
-- Ollama po stronie Windows (zadanie harmonogramu "Ollama LabAI"), modele na D:\ollama.
-  Czat, ekstrakcja grafu i weryfikacja: qwen35-rag (9B, kontekst 64k). Embeddingi: qwen3-embedding:0.6b.
-- Qdrant :6333 (kolekcje labai_docs, labai_memory). Usługa FastAPI :9000 (app/labai_service.py).
-- Okno: C:\Users\<użytkownik>\labai\labai_win.py (z WSL: /mnt/c/Users/<użytkownik>/labai/labai_win.py), plik CRLF.
-  Komendy: /kag, /research, /queue, /code, /remember, /memory.
-- Vault Obsidiana: ~/labai/vault -> /mnt/c/Users/<użytkownik>/LabAI/vault (research/, graf/, zrodla/).
+## What it is
+A local biomedical research assistant. WSL2 Ubuntu, i5-12400F, 16 GB RAM, RTX 3060 12 GB.
+- Ollama runs on the Windows side (scheduled task "Ollama LabAI"), models on D:\ollama.
+  Chat, graph extraction and verification: qwen35-rag (9B, context 16k). Embeddings: qwen3-embedding:0.6b.
+- Qdrant :6333 (collections labai_docs, labai_memory). FastAPI service on 127.0.0.1:9000 (app/labai_service.py).
+- Window: C:\Users\<user>\labai\labai_win.py (from WSL: /mnt/c/Users/<user>/labai/labai_win.py), CRLF file.
+  Commands: /kag, /research, /queue, /code, /remember, /memory.
+- Obsidian vault: ~/labai/vault -> /mnt/c/Users/<user>/LabAI/vault (research/, graf/, zrodla/). <!-- pl-ok: folder names on disk -->
 
-## Moduły (app/)
-- research.py + sci_search.py: 5 źródeł (Europe PMC, Semantic Scholar z kluczem, Crossref, arXiv, PubMed),
-  reviewer.py, verify.py, contradictions.py. Prace zapisywane w data/research/.
-- graph.py: ekstrakcja encji i relacji do vault/graf; stan w vault/graf/.przetworzone.json;
-  znaki relacji (+)/(−) po korekcie kag.fix_sign. communities.py: osie mechanizmów.
-- kag.py: planer → łączenie encji → rozumowanie na grafie → wyszukiwanie sterowane grafem
-  + dowody dla ogniw grafu → odpowiedź → weryfikacja zdań z cytatami (bez warstwy meta)
-  → strażnik luk → strażnik cytatów genów → zapis przypadku i pomiarów.
-- queue_runner.py: kolejka; aktualizacja grafu po każdym temacie; ponowne próby, gdy Ollama nie odpowiada.
+## Modules (app/)
+- research.py + sci_search.py: 5 sources (Europe PMC, Semantic Scholar with a key, Crossref, arXiv, PubMed),
+  reviewer.py, verify.py, contradictions.py. Papers are stored in data/research/.
+- graph.py: extracts entities and relations into vault/graf; state in vault/graf/.przetworzone.json;
+  relation signs (+)/(−) after correction by kag.fix_sign. communities.py: mechanism axes.
+- kag.py: planner → entity linking → graph reasoning → graph-guided retrieval
+  + evidence for graph links → answer → verification of cited sentences (without the meta layer)
+  → gap guard → gene-citation guard → saving the case and metrics.
+- queue_runner.py: queue; graph update after every topic; retries when Ollama does not respond.
 
-## Polecenia
-- labai-check [--cases]   składnia, testy deterministyczne, regresja na przypadkach
-- labai-commit "opis"     zapis w historii git, tylko gdy kontrola przechodzi
-- labai-restart           restart usługi, tylko gdy kontrola przechodzi (w terminalu usługi)
-- labai-history           ostatnie zmiany; cofnięcie pliku: git -C ~/labai checkout -- app/plik.py
-- kagsave nazwa           zapis ostatniej odpowiedzi /kag jako przypadku testowego
-- labai-expect [nazwa]    oznaczenie zdań złych i dobrych → data/cases/expect.json
-- labai-metrics [--last N]  trendy jakości KAG z data/kag_metrics.jsonl
-- tail -8 ~/labai/data/queue.log   postęp kolejki
+## Commands
+- labai-check [--cases]   syntax, language, deterministic tests, regression on saved cases
+- labai-commit "message"  commit to git history, only when the check passes
+- labai-restart           restart the service, only when the check passes (in the service terminal)
+- labai-history           recent changes; revert a file: git -C ~/labai checkout -- app/file.py
+- kagsave name            save the last /kag answer as a test case
+- labai-expect [name]     mark wrong and right sentences → data/cases/expect.json
+- labai-metrics [--last N]  KAG quality trends from data/kag_metrics.jsonl
+- tail -8 ~/labai/data/queue.log   queue progress
 
-## Obieg przy błędzie (zapadka)
-kagsave nazwa → labai-expect → labai-check --cases → labai-commit "przypadek: nazwa".
-Reguła, której system jeszcze nie spełnia, trafia do znanych problemów (todo) i pokaże NAPRAWIONE.
+## Workflow on an error (ratchet)
+kagsave name → labai-expect → labai-check --cases → labai-commit "case: name".
+A rule the system does not meet yet goes to known problems (todo) and later shows FIXED.
+data/cases stays local (it contains verbatim passages of papers) - back it up yourself.
 
-## Zasady zmian w kodzie (z błędów, które się zdarzyły)
-1. Nigdy nie wycinać ani nie edytować plików według indeksów znaków. Tylko skrypty łatek:
-   pełne dosłowne zamiany stary→nowy, assert na kotwicy, ochrona przed podwójnym nałożeniem.
-2. Każdą łatkę najpierw sprawdzić na kopii lub atrapie; potem labai-check, labai-commit, labai-restart.
-3. Progi i kryteria ustalać PRZED testem. Oceniać na świeżych próbkach, nie na danych,
-   na których poprawkę projektowano. Wynik zależny od modelu potwierdzić co najmniej 2 przebiegami,
-   zanim reguła stanie się twarda.
-4. Porównania pojedynczych odpowiedzi „przed/po" są zdominowane przez zmienność modelu.
-   Używać zapisanych przypadków (identyczny prompt) albo trendów z labai-metrics.
-5. Wyjście Pythona przez potok jest buforowane — do podglądu na żywo: python -u.
-6. Vault to dowiązanie do folderu Windows: find wymaga -L; ls -t bywał tam zawodny — używać find -newermt.
-7. Artefakty kopiowania: gołe adresy WWW zamieniają się przy wklejaniu do czatu w linki markdown,
-   a przy zawijaniu linii w terminalu giną spacje. O treści pliku rozstrzygają grep i liczby,
-   nie wklejony tekst. W poleceniach adresy składać z kawałków.
-8. Sekrety tylko w ~/.labai_secrets (chmod 600), nigdy w repozytorium ani kopiach; klucze ze zmiennych
-   środowiskowych (S2_API_KEY). Usługę uruchamiać z terminala, który je wczytał.
-9. Komputer nie zasypia przy zasilaniu z sieci (kolejki nocne). Gdy Ollama nie odpowiada, z WSL:
+## Rules for code changes (from mistakes that happened)
+1. Never cut or edit files by character offsets. Only patch scripts:
+   full literal old→new replacements, an assert on the anchor, protection against applying twice.
+2. Test every patch on a copy or a fake first; then labai-check, labai-commit, labai-restart.
+3. Set thresholds and criteria BEFORE the test. Evaluate on fresh samples, not on the data
+   the fix was designed on. Confirm a model-dependent result with at least 2 runs
+   before a rule becomes hard.
+4. Single before/after answer comparisons are dominated by model variance.
+   Use saved cases (identical prompt) or trends from labai-metrics.
+5. Python output through a pipe is buffered — for live output use python -u.
+6. The vault is a link to a Windows folder: find needs -L; ls -t was unreliable there — use find -newermt.
+7. Copy artefacts: bare URLs turn into markdown links when pasted into a chat,
+   and spaces get lost when a terminal wraps lines. grep and numbers decide what a file contains,
+   not pasted text. Build URLs in commands from pieces.
+8. Secrets only in ~/.labai_secrets (chmod 600), never in the repository or backups; keys from environment
+   variables (S2_API_KEY). Start the service from a terminal that has loaded them.
+9. The computer does not sleep on mains power (overnight queues). When Ollama does not respond, from WSL:
    powershell.exe -NoProfile -Command 'Start-ScheduledTask -TaskName "Ollama LabAI"'
-   Nigdy nie instalować drugiej Ollamy w Ubuntu.
-10. Cały kod po angielsku: komentarze, docstringi, komunikaty, prompty, nazwy testów i zmiennych.
-   Pilnuje tego tools/lang_check.py w labai-check (więc i w labai-commit/labai-restart). Polski zostaje
-   tylko z oznaczeniem `pl-ok` i powodem: słowa dopasowywane do tego, co wpisuje użytkownik, istniejące
-   nazwy folderów/plików na dysku (graf, zrodla, rozmowy...), odczyt danych zapisanych przez starsze wersje.
-   LABAI.md (ten dziennik) zostaje po polsku.
+   Never install a second Ollama in Ubuntu.
+10. Everything in the repository is in English: code, comments, docstrings, messages, prompts, test names,
+   identifiers, documentation, config comments and commit messages. tools/lang_check.py enforces it in
+   labai-check (so also in labai-commit/labai-restart) and in the commit-msg hook. Polish stays only on a
+   line marked `pl-ok` with a reason: words matched against what the user types, existing folder/file
+   names on disk (graf, zrodla, rozmowy...), reading data written by older versions. <!-- pl-ok: folder names on disk -->
 
-## Decyzje oparte na danych (nie otwierać bez nowych danych)
-- Wnioskowanie po znakach relacji (odwrotna inżynieria, pętle): odrzucone. Trafność znaków 67–80%
-  przy progu 80%; ścieżka dwuetapowa poprawna w ok. 58–68%. Wrócić tylko z lepszym modelem ekstrakcji
-  (LABAI_GRAPH_MODEL + protokół tools/arm.py).
-- qwen3:14b do ekstrakcji: brak wykazanej przewagi. Tryb myślenia: puste odpowiedzi w budżecie 4000
-  tokenów — odrzucony.
-- Model ABC: odłożony; ponowić tools/diag.py przy ok. 6000 encji (próg: ≥5 kandydatów z ≥3
-  niezależnymi połączeniami).
-- Weryfikator: ⚠ widoczne w odpowiedziach (reguła: >1/3 fałszywych alarmów → tryb na życzenie).
+## Data-driven decisions (do not reopen without new data)
+- Reasoning over relation signs (reverse engineering, loops): rejected. Sign accuracy 67–80%
+  against an 80% threshold; two-step paths correct in about 58–68%. Return only with a better extraction model
+  (LABAI_GRAPH_MODEL + the tools/arm.py protocol).
+- qwen3:14b for extraction: no demonstrated advantage. Thinking mode: empty answers within a 4000-token
+  budget — rejected.
+- ABC model: postponed; rerun tools/diag.py at about 6000 entities (threshold: ≥5 candidates with ≥3
+  independent connections).
+- Verifier: ⚠ visible in answers (rule: >1/3 false alarms → on-demand mode).
 
-## Znane problemy
-- Przesady typu „central/primary mechanism" nie są łapane (todo_flag w expect.json).
-- Zdania-wnioski bez cytatu nie przechodzą weryfikacji.
-- Powtarzające się nazwy społeczności.
-- Tryb /code: app/code_mode.py poza repozytorium i nieprzetestowany (usługa działa bez niego).
+## Known problems
+- Overstatements such as "central/primary mechanism" are not caught (todo_flag in expect.json).
+- Conclusion sentences without a citation are not verified.
+- Repeated community names.
+- /code mode: app/code_mode.py is outside the repository and untested (the service runs without it).
 
-## Przełącznik research/KAG (2026-11-16)
-- /research temat: podobny i świeży raport (podobieństwo >= 0.81, wiek <= 180 dni) -> odpowiedź z biblioteki (KAG),
-  w przeciwnym razie research. /research! temat: zawsze nowy research.
-- Decyzje w data/route_log.jsonl; próg: LABAI_ROUTE_SIM, wiek: LABAI_ROUTE_MAX_DAYS.
-- Encje z grafu NIE decydują: ogólne pojęcia (T cells, metabolic reprogramming) udawały pokrycie tematów nigdy niebadanych.
-- Tematy kalibracyjne w expect.json (_router): po zbadaniu tematu z listy "research" przenieś go do "kag".
+## Research/KAG router (2026-11-16)
+- /research topic: a similar and recent report (similarity >= 0.81, age <= 180 days) -> answer from the library (KAG),
+  otherwise research. /research! topic: always new research.
+- Decisions in data/route_log.jsonl; threshold: LABAI_ROUTE_SIM, age: LABAI_ROUTE_MAX_DAYS.
+- Graph entities do NOT decide: generic concepts (T cells, metabolic reprogramming) faked coverage of topics never researched.
+- Calibration topics in expect.json (_router): after researching a topic from the "research" list, move it to "kag".
 
-## Pułapki środowiska (2026-12-09, po godzinie diagnozy)
-- `qwen35-rag` (qwen3.5:9b, multimodalny) NIE mieści się na RTX 3060 z num_ctx 65536.
-  Działa z 16384. Objaw: `cudaMalloc failed` mimo ~10 GB wolnego VRAM, w komunikacie slowo "projector".
-- `OLLAMA_MAX_LOADED_MODELS` musi być 2, nie 1: czat i embeddingi działają naprzemiennie,
-  a przy limicie 1 Ollama przeładowuje modele i wyszukiwanie w bibliotece pada z ResponseError.
-  Model embeddingów waży 0,6 GB, więc oba mieszczą się bez problemu.
-- Zadanie harmonogramu "Ollama LabAI" potrafi wystartować w sesji, w której proces jest
-  nieubijalny ("Odmowa dostępu") i blokuje kartę. Do zmiany: "Uruchom tylko gdy użytkownik zalogowany".
-- Docker Desktop nie startuje po restarcie Windows. Bez niego nie ma Qdranta, czyli nie ma
-  ani czatu, ani KAG, ani researchu. Kandydat do zastąpienia natywnym Qdrantem w Ubuntu (oszczędza 2-3 GB RAM).
-- Przy 16 GB RAM Firefox potrafi zająć 5 GB i zagłodzić Ollamę ("failed to allocate buffer" = brak RAM, nie VRAM).
-- Rozróżnienie błędów: `cudaMalloc failed` = VRAM; `cpu_buffer_type_alloc_buffer` = RAM.
-- Start od zera: `labai-start` (tools/start.sh) sprawdza Ollamę, Qdranta i usługę po kolei.
-- W VS Code: "WSL: Connect to WSL", folder ~/labai. Nigdy przez \\wsl$ ani z OneDrive.
+## Environment pitfalls (2026-12-09, after an hour of diagnosis)
+- `qwen35-rag` (qwen3.5:9b, multimodal) does NOT fit on an RTX 3060 with num_ctx 65536.
+  It works with 16384. Symptom: `cudaMalloc failed` despite ~10 GB of free VRAM, the message mentions "projector".
+- `OLLAMA_MAX_LOADED_MODELS` must be 2, not 1: chat and embeddings alternate,
+  and with a limit of 1 Ollama reloads models and library search fails with ResponseError.
+  The embedding model is 0.6 GB, so both fit easily.
+- The scheduled task "Ollama LabAI" can start in a session where the process
+  cannot be killed ("Access denied") and blocks the GPU. To change: "Run only when user is logged on".
+- Docker Desktop does not start after a Windows restart. Without it there is no Qdrant, so there is
+  no chat, no KAG and no research. Candidate for replacement by a native Qdrant in Ubuntu (saves 2-3 GB RAM).
+- With 16 GB RAM, Firefox can take 5 GB and starve Ollama ("failed to allocate buffer" = out of RAM, not VRAM).
+- Telling errors apart: `cudaMalloc failed` = VRAM; `cpu_buffer_type_alloc_buffer` = RAM.
+- Starting from scratch: `labai-start` (tools/start.sh) checks Ollama, Qdrant and the service in order.
+- In VS Code: "WSL: Connect to WSL", folder ~/labai. Never via \\wsl$ or from OneDrive.
+- The window connects to 127.0.0.1:9000, not localhost: on Windows "localhost" tries IPv6 (::1) first,
+  and the service listens on IPv4 loopback only.
 
-## Moduł propozycji przeglądów (app/review_ideas.py)
-Wybór tematów obliczalny, model tylko formułuje tezę. Sygnały: spór (>=2 pary sprzecznych
-ustaleń z raportów), pomost między społecznościami grafu, masa prac w bibliotece, nasycenie
-(istniejące przeglądy z Europe PMC/PubMed). Każda propozycja MUSI mieć spór - propozycje
-budowane z samego pomostu dawały bełkot ("ROS" trafiało w Robot Operating System).
-Uruchomienie: cd ~/labai/app && python3 -u review_ideas.py 5
+## Review-topic proposals (app/review_ideas.py)
+Topic selection is computed; the model only phrases the thesis. Signals: dispute (>=2 pairs of contradictory
+findings from reports), bridge between graph communities, mass of papers in the library, saturation
+(existing reviews from Europe PMC/PubMed). Every proposal MUST have a dispute - proposals
+built from a bridge alone produced nonsense ("ROS" matched Robot Operating System).
+Run: cd ~/labai/app && python3 -u review_ideas.py 5

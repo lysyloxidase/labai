@@ -133,7 +133,7 @@ def t_extract():
 
         def chat(self, **kw):
             msg = type("M", (), {"content": json.dumps({
-                "entities": [{"name": "A", "type": "x", "opis": ""}, {"name": "B", "type": "x", "opis": ""}],
+                "entities": [{"name": "A", "type": "x", "opis": ""}, {"name": "B", "type": "x", "opis": ""}],  # pl-ok: legacy model key the parser still accepts
                 "relations": [["A", "treats", "B", "+"], ["B", "shapes", "A", "+"]]})})()
             return type("R", (), {"message": msg})()
 
