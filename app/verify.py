@@ -25,6 +25,28 @@ def sentences(md_text):
     return out
 
 
+WORD = re.compile(r"[a-z0-9][a-z0-9\-]{2,}")
+STOP = set("the and for with that this from were was are has have not its their into than "
+           "which also these those between after before during both".split())
+
+
+def excerpts(text, claim, n=3, size=500):
+    """The n windows of the original text that share most content words with the claim."""
+    if not text:
+        return ""
+    want = set(WORD.findall(claim.lower())) - STOP
+    if not want:
+        return ""
+    step = size // 2
+    scored = []
+    for i in range(0, max(1, len(text) - step), step):
+        w = text[i:i + size]
+        scored.append((len(want & set(WORD.findall(w.lower()))), i, w))
+    best = sorted(scored, key=lambda x: (-x[0], x[1]))[:n]
+    best = [b for b in best if b[0] > 0]
+    return "\n…\n".join(" ".join(w.split()) for _, _, w in sorted(best, key=lambda x: x[1]))
+
+
 def check_one(sentence, sources):
     """Is the sentence supported by the cited sources? -> (ok, reason); ok=None = not checked
     (model error or unreadable answer) - such a sentence does NOT count as confirmed."""
@@ -34,15 +56,20 @@ def check_one(sentence, sources):
         src = sources.get(n)
         if src:
             d, ex = src
-            ctx.append(f"[{n}] {d['title']} ({d['year']})\nFindings:\n{ex[:1200]}")
+            orig = excerpts(d.get("_text") or d.get("abstract", ""), sentence)
+            ctx.append(f"[{n}] {d['title']} ({d['year']})\n"
+                       + (f"ORIGINAL TEXT (excerpts):\n{orig}\n" if orig else "")
+                       + f"Summary (written by a model, NOT evidence on its own):\n{ex[:800]}")
     if not ctx:
         return False, "cited source does not exist"
-    prompt = ("Check whether the CLAIM is supported by the FINDINGS of the cited sources. "
-              "Answer 'yes' only if the findings directly support it (rephrasing is fine). "
+    prompt = ("Check whether the CLAIM is supported by the cited sources. The ORIGINAL TEXT "
+              "excerpts are the evidence; the summary only helps you find your way. Answer 'yes' "
+              "only if the original text directly supports the claim (rephrasing is fine); if a "
+              "source has no original text, judge by its summary. "
               "If the claim goes beyond the sources, changes numbers or concerns something "
               "else — answer 'no' and give a short reason in English.\n"
               'Reply with JSON only: {"supported": "yes or no", "reason": "..."}\n\n'
-              f"CLAIM:\n{sentence}\n\nSOURCE FINDINGS:\n" + "\n\n".join(ctx))
+              f"CLAIM:\n{sentence}\n\nSOURCES:\n" + "\n\n".join(ctx))
     try:
         r = ollama.Client(host=OLLAMA).chat(
             model=MODEL, messages=[{"role": "user", "content": prompt}], think=False,

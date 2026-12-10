@@ -348,6 +348,7 @@ def read_docs(cands, items, seen, max_new, min_rel, deep, topic_en, index, log, 
         if rel < min_rel or not ex.strip():
             log("  → skipping")
             continue
+        d["_text"] = text[:60000]       # the original, so verification is not done against our own summary
         items.append((d, ex, rel))
         try:
             if not d.get("own"):

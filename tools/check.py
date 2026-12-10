@@ -322,6 +322,8 @@ def t_report_verify():
         def chat(self, **kw):
             return R(reply[0])
     reply = ['{"supported": "partial", "reason": "in vitro only"}']
+    seen_prompt = []
+    FakeOllama.chat = lambda self, **kw: (seen_prompt.append(kw["messages"][0]["content"]), R(reply[0]))[1]
     o = vm.ollama.Client
     vm.ollama.Client = FakeOllama
     try:
@@ -331,6 +333,15 @@ def t_report_verify():
         r = vm.check_one("Claim long enough to be checked [1].", {1: ({"title": "t", "year": ""}, "x")})
         check("report: legacy reply keys and verdict still parsed -> ⚠ with reason",
               r == (False, "in vitro only"), str(r))
+        paper = ("Introduction about cancer in general. " * 40 + "We found that olaparib induced "
+                 "lipid peroxidation and ferroptosis in OVCAR8 cells. " + "Unrelated methods text. " * 40)
+        vm.check_one("Olaparib induces ferroptosis in OVCAR8 cells [1].",
+                     {1: ({"title": "t", "year": "", "_text": paper}, "summary")})
+        check("report: verification sees the original text, not only the model summary",
+              "ORIGINAL TEXT" in seen_prompt[-1] and "induced lipid peroxidation" in seen_prompt[-1],
+              seen_prompt[-1][:300])
+        ex = vm.excerpts(paper, "olaparib ferroptosis OVCAR8", n=1)
+        check("report: excerpt picks the matching passage", "ferroptosis in OVCAR8" in ex, ex[:200])
     finally:
         vm.ollama.Client = o
     seq = iter([(True, ""), (False, "different drug"), (None, "not checked: TimeoutError")])
