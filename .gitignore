@@ -8,9 +8,7 @@
 !tools/*.sh
 !win/
 !win/labai_win.py
-!data/
-!data/cases/
-!data/cases/*.json
+# data/cases zostaje lokalnie: przypadki zawieraja doslowne fragmenty prac (prawo autorskie)
 !LABAI.md
 
 # potok danych i odtwarzalnosc srodowiska

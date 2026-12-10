@@ -12,7 +12,9 @@ from pathlib import Path
 
 HOME = Path.home() / "labai"
 APP, CASES = HOME / "app", HOME / "data" / "cases"
-WIN = Path("/mnt/c/Users/<użytkownik>/labai/labai_win.py")  # pl-ok: Windows user folder name on disk
+# Windows copy of the client: LABAI_WIN, else the first C:\Users\<user>\labai\labai_win.py found
+WIN = Path(os.environ.get("LABAI_WIN") or next(iter(sorted(Path("/mnt/c/Users").glob("*/labai/labai_win.py"))),
+                                               "/nonexistent/labai_win.py"))
 sys.path.insert(0, str(APP))
 OK, FAIL = [], []
 

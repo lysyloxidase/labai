@@ -50,8 +50,9 @@ Ollama. Tested on WSL2 Ubuntu under Windows 11.
 
 The document library, the vector index and the research reports are not in
 this repository: they contain copyrighted paper text. Build your own with
-`/research!`. Note: the regression cases in `data/cases/` still contain
-excerpts of the cited papers (passages the verifier is tested against).
+`/research!`. The regression cases (`data/cases/`, saved with `kagsave`) stay
+local for the same reason: they contain the passages the verifier is tested
+against.
 
 ## Status
 

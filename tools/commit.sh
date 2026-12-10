@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Commit a change - only when the check passes (broken code never enters the history)
 cd ~/labai || exit 1
-mkdir -p win && cp "${LABAI_WIN:-/mnt/c/Users/<użytkownik>/labai/labai_win.py}" win/ 2>/dev/null  # pl-ok: Windows user folder name on disk
+# Windows copy of the client: LABAI_WIN, else the first C:\Users\<user>\labai\labai_win.py found
+WIN="${LABAI_WIN:-$(ls /mnt/c/Users/*/labai/labai_win.py 2>/dev/null | head -1)}"
+mkdir -p win && [ -n "$WIN" ] && cp "$WIN" win/ 2>/dev/null
 if ! python3 tools/check.py > /tmp/labai-check.log 2>&1; then
     grep -E "FAIL|Result" /tmp/labai-check.log
     echo "NOT committed - fix the failures first (full output: /tmp/labai-check.log)"
