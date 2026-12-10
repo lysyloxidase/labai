@@ -27,3 +27,4 @@
 !.env.example
 !README.md
 !LICENSE
+app/code_mode.py
