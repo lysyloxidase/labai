@@ -1,10 +1,10 @@
-"""Propozycje artykulow przegladowych z biblioteki LabAI.
+"""Review article proposals from the LabAI library.
 
-Wybor tematow jest obliczalny, model tylko formuluje teze:
-  1. spor nierozstrzygniety  - powtarzajace sie pary sprzecznych ustalen (z raportow),
-  2. pomost miedzy obszarami - encje laczace dwie spolecznosci grafu,
-  3. masa materialu          - ile prac biblioteka ma na ten temat,
-  4. nasycenie               - ile przegladow z ostatnich lat juz istnieje (Europe PMC, PubMed).
+Topic selection is computed; the model only phrases the thesis:
+  1. unresolved dispute      - recurring pairs of contradictory findings (from reports),
+  2. bridge between areas    - entities linking two communities of the graph,
+  3. amount of material      - how many papers the library has on the topic,
+  4. saturation              - how many recent reviews already exist (Europe PMC, PubMed).
 """
 import json
 import re
@@ -13,7 +13,7 @@ from collections import Counter
 from pathlib import Path
 
 VAULT = Path.home() / "labai" / "vault"
-REPORTS, COMM = VAULT / "research", VAULT / "graf" / "_communities.json"
+REPORTS, COMM = VAULT / "research", VAULT / "graf" / "_communities.json"  # pl-ok: existing vault folder name
 OUT = Path.home() / "labai" / "data" / "review_ideas.jsonl"
 STOP = {"the", "two", "sources", "findings", "disagree", "whether", "while", "other", "one", "study",
         "studies", "reports", "suggests", "effect", "effects", "role", "and", "or", "in", "of", "on",
@@ -23,7 +23,7 @@ STOP = {"the", "two", "sources", "findings", "disagree", "whether", "while", "ot
 
 
 def _key_terms(text, n=6):
-    """Rzeczowniki tresciowe: symbole genow i dluzsze slowa, bez slownictwa 'sporu'."""
+    """Content nouns: gene symbols and longer words, without the 'dispute' vocabulary."""
     toks = re.findall(r"[A-Za-z][A-Za-z0-9/-]{2,}", text)
     out = []
     for t in toks:
@@ -35,7 +35,7 @@ def _key_terms(text, n=6):
 
 
 def disputes(min_pairs=1):
-    """Spory z raportow, zgrupowane po wspolnych terminach kluczowych."""
+    """Disputes from reports, grouped by shared key terms."""
     pairs = []
     for f in sorted(REPORTS.glob("*.md")):
         t = f.read_text(encoding="utf-8", errors="replace")
@@ -58,7 +58,7 @@ def disputes(min_pairs=1):
 
 
 def bridges(g, limit=8, min_docs=3, max_degree=80):
-    """Encje laczace dwie spolecznosci grafu - haczyki na przeglad przekrojowy."""
+    """Entities linking two graph communities - hooks for a cross-cutting review."""
     try:
         comms = json.loads(COMM.read_text(encoding="utf-8"))
     except Exception:
@@ -78,11 +78,11 @@ def bridges(g, limit=8, min_docs=3, max_degree=80):
             out.append({"entity": node["name"], "docs": len(node["docs"]),
                         "communities": sorted(side)[:3], "degree": len(E.get(nid, {}))})
     out.sort(key=lambda x: (-len(x["communities"]), -x["docs"]))
-    return [o for o in out if o["degree"] <= max_degree][:limit]   # huby laczą wszystko: bez wartosci
+    return [o for o in out if o["degree"] <= max_degree][:limit]   # hubs link everything: no value
 
 
 def saturation(query, search_fns, years=3):
-    """Ile przegladow z ostatnich lat juz istnieje na ten temat."""
+    """How many recent reviews already exist on this topic."""
     hits, seen = [], set()
     for fn in search_fns:
         try:
@@ -117,30 +117,30 @@ Write JSON only:
 
 
 def _llm_json(prompt, llm, log=print):
-    """Zwraca dict albo None - i MOWI dlaczego (pusta odpowiedz, zly JSON, blad modelu)."""
+    """Returns a dict or None - and SAYS why (empty reply, bad JSON, model error)."""
     try:
         raw = llm(prompt)
     except Exception as e:
         log(f"    model: {type(e).__name__}: {str(e)[:120]}")
         return None
     if not (raw or "").strip():
-        log("    model: pusta odpowiedz (za maly budzet tokenow albo tryb myslenia)")
+        log("    model: empty reply (token budget too small or thinking mode)")
         return None
     try:
         return json.loads(raw)
     except Exception:
-        m = re.search(r"\{.*\}", raw, re.S)          # JSON bywa owiniety tekstem/<think>
+        m = re.search(r"\{.*\}", raw, re.S)          # JSON is sometimes wrapped in text/<think>
         if m:
             try:
                 return json.loads(m.group(0))
             except Exception:
                 pass
-        log(f"    model: odpowiedz nie jest JSON-em: {raw[:120]!r}")
+        log(f"    model: reply is not JSON: {raw[:120]!r}")
         return None
 
 
 def _dedup(papers):
-    """Jedna praca = jeden wpis; Qdrant zwraca po kilka fragmentow tego samego dokumentu."""
+    """One paper = one entry; Qdrant returns several chunks of the same document."""
     out, seen = [], set()
     for p in papers:
         k = re.sub(r"[^a-z0-9]", "", (p.get("title") or "").lower())[:70]
@@ -151,13 +151,13 @@ def _dedup(papers):
 
 
 def _match_topic(topic, words):
-    """Ile slow tematu pokrywa sie z terminami sporu/pomostu."""
+    """How many words of the topic overlap with the dispute/bridge terms."""
     tw = {w.lower() for w in re.findall(r"[A-Za-z][A-Za-z0-9-]{2,}", topic or "")}
     return len(tw & {str(w).lower() for w in words})
 
 
 def propose(disp, bridge, papers, sat, llm, topic=None):
-    """Jedna propozycja: sygnaly obliczalne -> model formuluje teze."""
+    """One proposal: computed signals -> the model phrases the thesis."""
     ev = []
     if topic:
         ev.append(f"TOPIC THE RESEARCHER ASKED ABOUT: {topic}")
@@ -198,22 +198,22 @@ def save(ideas):
 def render(i, n=None):
     s, out = i["signals"], []
     out.append(f"{'' if n is None else str(n) + '. '}{i['title']}")
-    out.append(f"   TEZA:      {i['thesis']}")
-    out.append(f"   DLACZEGO:  {i['why_now']}")
+    out.append(f"   THESIS:    {i['thesis']}")
+    out.append(f"   WHY NOW:   {i['why_now']}")
     if i.get("gap"):
-        out.append(f"   LUKA:      {i['gap']}")
-    out.append("   SEKCJE:    " + " | ".join(i["sections"]))
-    out.append(f"   SYGNAŁY:   spór: {s['dispute'] or '-'} ({s['n_pairs']} par) · pomost: {s['bridge'] or '-'}"
-               f" · prac w bibliotece: {s['library_papers']} · istniejących przeglądów: {s['existing_reviews']}")
+        out.append(f"   GAP:       {i['gap']}")
+    out.append("   SECTIONS:  " + " | ".join(i["sections"]))
+    out.append(f"   SIGNALS:   dispute: {s['dispute'] or '-'} ({s['n_pairs']} pairs) · bridge: {s['bridge'] or '-'}"
+               f" · papers in library: {s['library_papers']} · existing reviews: {s['existing_reviews']}")
     for p in i["papers"][:4]:
         out.append(f"     - {p['title'][:100]}")
     for r in i.get("existing_reviews", [])[:3]:
-        out.append(f"     (istnieje) {r['year']} {r['title'][:85]}")
+        out.append(f"     (exists) {r['year']} {r['title'][:85]}")
     return "\n".join(out)
 
 
 def run(n=5, log=print, min_pairs=2, llm=None, search=None, sat_fns=None, graph=None, topic=None):
-    """Pelny przebieg: sygnaly -> propozycje. Zaleznosci wstrzykiwane (testy bez modelu)."""
+    """Full run: signals -> proposals. Dependencies are injected (tests run without the model)."""
     import sys
     sys.path.insert(0, str(Path.home() / "labai" / "app"))
     if llm is None or search is None or graph is None:
@@ -225,29 +225,29 @@ def run(n=5, log=print, min_pairs=2, llm=None, search=None, sat_fns=None, graph=
         import sci_search as ss
         sat_fns = [lambda q: ss.epmc_search(q, page_size=12), lambda q: ss.pubmed_search(q, page_size=12)]
     disp = [d for d in disputes(min_pairs=min_pairs)]
-    log(f"Spory w bibliotece: {len(disp)} (po >= {min_pairs} pary)")
+    log(f"Disputes in the library: {len(disp)} (with >= {min_pairs} pairs)")
     br = bridges(graph)
-    log(f"Pomosty między obszarami grafu: {len(br)}")
+    log(f"Bridges between graph areas: {len(br)}")
     if topic:
-        # temat od uzytkownika zastepuje wymog sporu: to on nadaje kierunek
+        # a topic from the user replaces the dispute requirement: it sets the direction
         disp = sorted((d for d in disputes(min_pairs=1)), key=lambda d: -_match_topic(topic, d["terms"]))
         disp = [d for d in disp if _match_topic(topic, d["terms"])] or [None]
         br = sorted(br, key=lambda b: -_match_topic(topic, [b["entity"]] + b["communities"]))
-        log(f"Temat: {topic}\n  pasujacych sporow: {sum(1 for d in disp if d)}")
+        log(f"Topic: {topic}\n  matching disputes: {sum(1 for d in disp if d)}")
     elif not disp:
-        log("Brak sporow o co najmniej dwoch parach - nie ma z czego budowac propozycji.")
+        log("No disputes with at least two pairs - nothing to build proposals from.")
         return []
     ideas, used_bridges = [], []
     angles = disp[:n] if not topic else (disp + [None] * n)[:n]
-    for i, d in enumerate(angles):            # bez tematu: kazda propozycja opiera sie na sporze
+    for i, d in enumerate(angles):            # without a topic: every proposal rests on a dispute
         terms = set(w.lower() for w in (d["terms"] if d else []))
         b = next((x for x in br if x["entity"] not in used_bridges
                   and x["entity"].lower() not in terms), None)
         if not d and not b and ideas:
-            break                              # brak nowego katu spojrzenia - lepiej mniej niz blizniaczo
+            break                              # no new angle - fewer proposals are better than near-duplicates
         if b:
             used_bridges.append(b["entity"])
-        # zapytanie: terminy sporu + encja pomostu z nazwami laczonych obszarow (kontekst!)
+        # query: dispute terms + bridge entity with the names of the linked areas (context!)
         query = topic if topic else " ".join(d["terms"][:4] + ([b["entity"]] if b else []))
         if topic and b:
             query = f"{topic} {b['entity']}"
@@ -255,18 +255,18 @@ def run(n=5, log=print, min_pairs=2, llm=None, search=None, sat_fns=None, graph=
             papers = [{"title": h["title"], "year": h.get("year", ""), "url": h.get("url", "")}
                       for h in (search(query, 10) or [])]
         except Exception as e:
-            log(f"  (biblioteka: {type(e).__name__})")
+            log(f"  (library: {type(e).__name__})")
             papers = []
         sat = saturation(query, sat_fns)
-        log(f"[{i + 1}/{n}] {query[:60]} — prac: {len(papers)}, istniejących przeglądów: {len(sat)}")
+        log(f"[{i + 1}/{n}] {query[:60]} — papers: {len(papers)}, existing reviews: {len(sat)}")
         idea = propose(d, b, papers, sat, llm, topic=topic)
         if idea:
             ideas.append(idea)
         else:
-            log("  (model nie zwrócił propozycji)")
+            log("  (the model returned no proposal)")
     if ideas:
         save(ideas)
-        log(f"Zapisano {len(ideas)} propozycji w data/review_ideas.jsonl")
+        log(f"Saved {len(ideas)} proposals to data/review_ideas.jsonl")
     return ideas
 
 

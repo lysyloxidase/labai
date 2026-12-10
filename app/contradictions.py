@@ -1,7 +1,7 @@
-"""Wykrywanie sprzecznosci miedzy zrodlami.
+"""Detecting contradictions between sources.
 
-Pary ustalen o wysokim podobienstwie semantycznym, ale przeciwnym kierunku dzialania.
-Kod znajduje kandydatow, model tylko potwierdza - dzieki temu nie halucynuje sporow.
+Pairs of findings with high semantic similarity but opposite direction of effect.
+Code finds the candidates and the model only confirms them - so it does not hallucinate disputes.
 """
 import json
 import re
@@ -12,8 +12,8 @@ import ollama
 OLLAMA = "http://localhost:11434"
 MODEL = "qwen35-rag"
 EMBED = "qwen3-embedding:0.6b"
-SIM_MIN = 0.62          # tak podobne, ze moga mowic o tym samym
-SIM_MAX = 0.93          # ale nie identyczne (to byloby powtorzenie)
+SIM_MIN = 0.62          # similar enough to be about the same thing
+SIM_MAX = 0.93          # but not identical (that would be a repetition)
 
 POLARITY = [
     (r"\b(increase[sd]?|elevat\w+|upregulat\w+|enhanc\w+|promot\w+|induc\w+|higher|greater|"
@@ -38,7 +38,7 @@ def _facts(items, min_rel=4, min_len=60):
 
 
 def _polarity(text):
-    """+1 gdy kierunek wzrostowy, -1 gdy spadkowy, 0 gdy niejasny."""
+    """+1 for an upward direction, -1 for a downward one, 0 when unclear."""
     t = text.lower()
     score = 0
     for up, down in POLARITY:
@@ -64,7 +64,7 @@ def _embed(texts, log):
 
 
 def _confirm(topic, a, b, log):
-    """Model potwierdza, czy para to realna sprzecznosc. Zwraca opis albo None."""
+    """The model confirms whether the pair is a real contradiction. Returns a description or None."""
     prompt = (
         f"Research topic: {topic}\n\n"
         "Two findings from different papers are below. Decide whether they point in OPPOSITE "
@@ -96,11 +96,11 @@ def _confirm(topic, a, b, log):
             "context": str(d.get("context", ""))[:300]}
 
 
-LAST_PAIRS = []          # pary z ostatniego skanu, z tytulami i DOI (czyta je research.py)
+LAST_PAIRS = []          # pairs from the last scan, with titles and DOIs (read by research.py)
 
 
 def _ident(items, n):
-    """Tytul i identyfikator pracy o numerze n (numeracja _facts: od 1)."""
+    """Title and identifier of paper number n (_facts numbering: from 1)."""
     try:
         d = items[n - 1][0]
     except Exception:
@@ -111,8 +111,8 @@ def _ident(items, n):
 
 
 def find(topic, items, log=print, max_pairs=40, max_out=10):
-    """Zwraca markdown z sekcja sprzecznosci albo pusty string.
-    Pary z tytulami i DOI zostaja w LAST_PAIRS - research.py zapisuje je dla KAG."""
+    """Returns markdown with a contradictions section, or an empty string.
+    Pairs with titles and DOIs stay in LAST_PAIRS - research.py saves them for KAG."""
     global LAST_PAIRS
     LAST_PAIRS = []
     facts = _facts(items)
@@ -134,7 +134,7 @@ def find(topic, items, log=print, max_pairs=40, max_out=10):
             if pol[idx[a]] == pol[idx[b]]:
                 continue
             if facts[idx[a]]["n"] == facts[idx[b]]["n"]:
-                continue                      # ta sama praca
+                continue                      # same paper
             s = float(sim[a, b])
             if SIM_MIN <= s <= SIM_MAX:
                 cands.append((s, idx[a], idx[b]))

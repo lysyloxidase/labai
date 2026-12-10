@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Dopisywanie oczekiwan do zestawu regresyjnego. Pokazuje zdania z cytatami z zapisanego przypadku
-i pyta, ktore sa zle (musza miec ⚠), a ktore dobre (nie moga miec ⚠). Regula, ktorej system dzis nie
-spelnia stabilnie, trafia do znanych problemow (todo) - nie psuje kontroli, a pokaze NAPRAWIONE.
-Uzycie:  labai-expect            najnowszy przypadek
-         labai-expect nazwa      przypadek z ta nazwa (np. brca1-odwrocone)"""
+"""Add expectations to the regression set. Shows the cited sentences of a saved case and asks
+which are wrong (must have ⚠) and which are right (must not have ⚠). A rule the system does not yet
+meet reliably goes to known problems (todo) - it does not break the check, and later shows FIXED.
+Usage:  labai-expect            newest case
+        labai-expect NAME       case whose file name contains NAME (e.g. brca1-reversed)"""
 import json
 import re
 import sys
@@ -17,7 +17,7 @@ files = sorted(p for p in CASES.glob("*.json") if p.name != "expect.json")
 if len(sys.argv) > 1:
     files = [p for p in files if sys.argv[1] in p.name]
 if not files:
-    sys.exit("Brak takiego przypadku w data/cases - najpierw zapisz go przez kagsave.")
+    sys.exit("No such case in data/cases - save it first with kagsave.")
 path = files[-1]
 key = re.sub(r"^\d{4}-\d{2}-\d{2}-\d{4}-", "", path.stem)
 c = json.loads(path.read_text(encoding="utf-8"))
@@ -34,8 +34,8 @@ def probe(s):
     return s.strip().rstrip(".!?").strip()[:60]
 
 
-print(f"Przypadek: {path.name}\nPytanie:   {c.get('question', '')}\n")
-print("Sprawdzam, jak system ocenia te zdania dzisiaj (dwa przebiegi, ok. pół minuty)…")
+print(f"Case:     {path.name}\nQuestion: {c.get('question', '')}\n")
+print("Checking how the system rates these sentences today (two runs, about half a minute)...")
 runs = [marked_now(), marked_now()]
 sents = [s for s in re.split(r"(?<=[.!?])\s+", c["answer_raw"]) if re.search(r"\[\d+\]", s)]
 
@@ -47,7 +47,7 @@ def status(s):
 
 
 st = [status(s) for s in sents]
-print("\n[⚠] system dziś oznacza   [✓] nie oznacza   [~] raz tak, raz nie\n")
+print("\n[⚠] flagged today   [✓] not flagged   [~] flagged in one run only\n")
 for i, (s, m) in enumerate(zip(sents, st), 1):
     print(f"{i:2d}. [{m}] {s[:220]}\n")
 
@@ -57,8 +57,8 @@ def ask(q):
     return sorted({int(x) for x in raw if x.isdigit() and 1 <= int(x) <= len(sents)})
 
 
-bad = ask("Numery zdań BŁĘDNYCH (muszą mieć ⚠), np. 2 5 - Enter, jeśli żadne: ")
-good = ask("Numery zdań POPRAWNYCH (nie mogą mieć ⚠) - Enter, jeśli żadne: ")
+bad = ask("Numbers of WRONG sentences (must have ⚠), e.g. 2 5 - Enter if none: ")
+good = ask("Numbers of CORRECT sentences (must not have ⚠) - Enter if none: ")
 ef = CASES / "expect.json"
 exp = json.loads(ef.read_text(encoding="utf-8")) if ef.exists() else {}
 r = exp.setdefault(key, {})
@@ -71,10 +71,10 @@ for nums, want, rule, todo in [(bad, "⚠", "flag", "todo_flag"), (good, "✓", 
             r[slot].append(p)
             added.append((n, slot))
 ef.write_text(json.dumps(exp, ensure_ascii=False, indent=1), encoding="utf-8")
-names = {"flag": "pilnowane - musi mieć ⚠", "no_flag": "pilnowane - bez ⚠",
-         "todo_flag": "znany problem - system tego błędu jeszcze nie łapie",
-         "todo_no_flag": "znany problem - fałszywy alarm"}
+names = {"flag": "guarded - must have ⚠", "no_flag": "guarded - no ⚠",
+         "todo_flag": "known problem - the system does not catch this error yet",
+         "todo_no_flag": "known problem - false alarm"}
 print()
 for n, slot in added:
-    print(f"  zdanie {n}: {names[slot]}")
-print(f"\nZapisano w {ef.name} pod nazwą '{key}'. Sprawdzenie: labai-check --cases")
+    print(f"  sentence {n}: {names[slot]}")
+print(f"\nSaved in {ef.name} under '{key}'. To check: labai-check --cases")

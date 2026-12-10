@@ -1,7 +1,7 @@
-"""Specjalisci od baz strukturalnych: Open Targets, ChEMBL, ClinicalTrials.gov.
+"""Structured-database specialists: Open Targets, ChEMBL, ClinicalTrials.gov.
 
-Wzorzec: Virtual Biotech (Stanford) - agenci dziedzinowi odpytuja bazy faktow.
-Routing jest deterministyczny (kod), model tylko wyodrebnia encje z tematu.
+Pattern: Virtual Biotech (Stanford) - domain agents query fact databases.
+Routing is deterministic (code); the model only extracts entities from the topic.
 """
 import json
 import time
@@ -37,7 +37,7 @@ def _gql(query, variables):
 
 
 def entities(topic_en, log=print):
-    """Nazwy genow/bialek, lekow i chorob wystepujace w temacie."""
+    """Names of genes/proteins, drugs and diseases that appear in the topic."""
     prompt = (
         "From the research topic, list names that can be queried in biomedical databases.\n"
         "- targets: official HGNC protein symbols (TP53, LIN28A, EGFR). Expand a family without "
@@ -52,7 +52,7 @@ def entities(topic_en, log=print):
         "EXAMPLE\n"
         "topic: PARP inhibitor resistance in BRCA-mutated ovarian cancer\n"
         '{"targets": ["PARP1", "BRCA1", "BRCA2"], "drugs": [], "diseases": ["ovarian cancer"]}\n\n'
-        'Odpowiedz wyłącznie JSON w tym formacie.\n\n'
+        'Reply with JSON only, in this format.\n\n'
         f"topic: {topic_en}")
     try:
         r = ollama.Client(host=OLLAMA).chat(
@@ -60,7 +60,7 @@ def entities(topic_en, log=print):
             format="json", options={"temperature": 0.0, "num_predict": 300})
         d = json.loads(r.message.content)
     except Exception as e:
-        log(f"  (nie wyodrębniono encji: {e!r})")
+        log(f"  (entities not extracted: {e!r})")
         return {}
     out = {}
     for k in ("targets", "drugs", "diseases"):
@@ -80,7 +80,7 @@ OT_TARGET = ("query T($id:String!){target(ensemblId:$id){id approvedSymbol appro
 
 
 def open_targets(symbol, log=print):
-    """Powiazania cel-choroba, druggability, znane leki."""
+    """Target-disease associations, druggability, known drugs."""
     try:
         hits = _gql(OT_SEARCH, {"q": symbol})["search"]["hits"]
         if not hits:
@@ -95,7 +95,7 @@ def open_targets(symbol, log=print):
         return None
 
     sym = t.get("approvedSymbol") or symbol
-    L = [f"Cel: {sym} — {t.get('approvedName', '')} ({t.get('biotype', '')})"]
+    L = [f"Target: {sym} — {t.get('approvedName', '')} ({t.get('biotype', '')})"]
     tr = [x for x in (t.get("tractability") or []) if x.get("value")]
     if tr:
         mods = {}
@@ -104,12 +104,12 @@ def open_targets(symbol, log=print):
         L.append("Druggability: " + "; ".join(f"{m}: {', '.join(v[:3])}" for m, v in mods.items()))
     ad = (t.get("associatedDiseases") or {}).get("rows") or []
     if ad:
-        L.append("Najsilniej powiązane choroby (score 0-1): " + ", ".join(
+        L.append("Most strongly associated diseases (score 0-1): " + ", ".join(
             f"{r['disease']['name']} {r['score']:.2f}" for r in ad[:8]))
     kd = t.get("drugAndClinicalCandidates") or {}
     if kd.get("count"):
-        L.append(f"W Open Targets odnotowano {kd['count']} leków i kandydatów klinicznych "
-                 f"celujących w {sym} (szczegóły w rekordzie ChEMBL).")
+        L.append(f"Open Targets lists {kd['count']} drugs and clinical candidates "
+                 f"targeting {sym} (details in the ChEMBL record).")
     if len(L) < 2:
         return None
     return {
@@ -124,7 +124,7 @@ def open_targets(symbol, log=print):
 
 
 def chembl(symbol, log=print):
-    """Zwiazki dzialajace na cel: mechanizm i maksymalna faza kliniczna."""
+    """Compounds acting on the target: mechanism and maximum clinical phase."""
     try:
         s = _get(f"{CHEMBL}/target/search.json", params={"q": symbol, "limit": 10})
         tg = [x for x in (s.get("targets") or []) if x.get("target_chembl_id")]
@@ -153,16 +153,16 @@ def chembl(symbol, log=print):
         log(f"  ChEMBL ({symbol}): {e!r}")
         return None
 
-    L = [f"Cel w ChEMBL: {tname} ({tid}) — {len(mechs)} udokumentowanych mechanizmów działania."]
+    L = [f"ChEMBL target: {tname} ({tid}) — {len(mechs)} documented mechanisms of action."]
     for x in mechs[:15]:
         mid = x.get("molecule_chembl_id")
         nm, ph = names.get(mid, (mid, None))
         L.append(f"  - {nm}: {x.get('action_type') or '?'}, "
                  f"{x.get('mechanism_of_action') or ''}"
-                 + (f" (maks. faza kliniczna: {ph})" if ph is not None else ""))
+                 + (f" (max. clinical phase: {ph})" if ph is not None else ""))
     return {
         "id": f"chembl:{tid}", "source": "ChEMBL", "db": True, "own": False,
-        "title": f"ChEMBL: związki działające na {tname} — mechanizmy i fazy kliniczne",
+        "title": f"ChEMBL: compounds acting on {tname} — mechanisms and clinical phases",
         "authors": "ChEMBL / EMBL-EBI", "year": YEAR,
         "journal": "ChEMBL (database)", "doi": "",
         "url": f"https://www.ebi.ac.uk/chembl/target_report_card/{tid}/",
@@ -182,13 +182,13 @@ def _study_row(st):
     return {
         "nct": idm.get("nctId", "?"), "title": (idm.get("briefTitle") or "")[:110],
         "status": stm.get("overallStatus", "?"), "why": stm.get("whyStopped") or "",
-        "phase": ", ".join(dsm.get("phases") or []) or "b.d.",
+        "phase": ", ".join(dsm.get("phases") or []) or "n/a",
         "cond": ", ".join(cnd[:3]), "iv": ", ".join([x for x in iv if x][:3]),
     }
 
 
 def trials(term, log=print, n=20, cond=None):
-    """Badania kliniczne: status, faza, powod przerwania."""
+    """Clinical trials: status, phase, reason for stopping."""
     params = {"query.term": term, "pageSize": n}
     if cond:
         params["query.cond"] = cond
@@ -202,20 +202,20 @@ def trials(term, log=print, n=20, cond=None):
         return None
     rows = [_study_row(s) for s in studies]
     stopped = [r for r in rows if r["why"]]
-    L = [f"ClinicalTrials.gov — {len(rows)} badań dla zapytania „{term}”:"]
+    L = [f"ClinicalTrials.gov — {len(rows)} studies for the query \"{term}\":"]
     for r in rows[:15]:
         L.append(f"  - {r['nct']} ({r['phase']}, {r['status']}): {r['title']}"
-                 + (f" | interwencja: {r['iv']}" if r["iv"] else "")
-                 + (f" | wskazanie: {r['cond']}" if r["cond"] else ""))
+                 + (f" | intervention: {r['iv']}" if r["iv"] else "")
+                 + (f" | condition: {r['cond']}" if r["cond"] else ""))
     if stopped:
-        L.append("Badania przerwane i podany powód:")
+        L.append("Stopped studies and the reason given:")
         for r in stopped[:8]:
             L.append(f"  - {r['nct']}: {r['why'][:220]}")
     return {
         "id": f"ctgov:{term[:40]}", "source": "ClinicalTrials.gov", "db": True, "own": False,
-        "title": f"ClinicalTrials.gov: badania kliniczne dla „{term}” — statusy, fazy, powody przerwania",
+        "title": f"ClinicalTrials.gov: clinical trials for \"{term}\" — statuses, phases, reasons for stopping",
         "authors": "ClinicalTrials.gov / NIH", "year": YEAR,
-        "journal": "ClinicalTrials.gov (rejestr badań)", "doi": "",
+        "journal": "ClinicalTrials.gov (trial registry)", "doi": "",
         "url": f"https://clinicaltrials.gov/search?term={requests.utils.quote(term)}",
         "abstract": "\n".join(L), "cited": 0, "oa": True, "pdf": None,
         "pmid": None, "pmcid": None,
@@ -223,7 +223,7 @@ def trials(term, log=print, n=20, cond=None):
 
 
 def collect_facts(topic_en, log=print):
-    """Zwraca liste pseudo-dokumentow z baz faktow, gotowa do wlozenia do items."""
+    """Returns a list of pseudo-documents from fact databases, ready to be added to items."""
     ents = entities(topic_en, log)
     if not ents:
         return []
@@ -234,8 +234,8 @@ def collect_facts(topic_en, log=print):
             if d:
                 out.append(d)
             time.sleep(0.4)
-    # ClinicalTrials.gov: rejestr opisuje badania lekami i chorobami, nie symbolami bialek,
-    # wiec probujemy kolejno coraz szerszych zapytan az do pierwszego trafienia.
+    # ClinicalTrials.gov: the registry describes studies by drugs and diseases, not protein symbols,
+    # so we try progressively broader queries until the first hit.
     tried, got = [], 0
     plans = []
     for d in ents.get("drugs", [])[:2]:
@@ -244,7 +244,7 @@ def collect_facts(topic_en, log=print):
         for dis in (ents.get("diseases") or [None])[:1]:
             plans.append((sym, dis))
     for dis in ents.get("diseases", [])[:1]:
-        if dis.strip().lower() not in ("cancer", "neoplasm", "tumor", "tumour", "nowotwór"):
+        if dis.strip().lower() not in ("cancer", "neoplasm", "tumor", "tumour", "nowotwór"):  # pl-ok: model may answer in Polish
             plans.append((dis, None))
     if not plans:
         plans = [(topic_en[:100], None)]
@@ -262,10 +262,10 @@ def collect_facts(topic_en, log=print):
                 break
         time.sleep(0.5)
     if not got:
-        d = trials(topic_en[:100], log)  # caly temat jako ostatnia proba
+        d = trials(topic_en[:100], log)  # the whole topic as a last attempt
         if d:
             out.append(d)
     log(f"  ClinicalTrials: tried {len(tried)} queries, found {got or (1 if out and out[-1]['source'] == 'ClinicalTrials.gov' else 0)}.")
-    log(f"From fact databases: {len(out)} rekordów "
-        f"({', '.join(sorted({x['source'] for x in out})) or 'brak'}).")
+    log(f"From fact databases: {len(out)} records "
+        f"({', '.join(sorted({x['source'] for x in out})) or 'none'}).")
     return out

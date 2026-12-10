@@ -1,6 +1,6 @@
-"""Przelacznik research/KAG: temat juz badany (podobny i swiezy raport) -> odpowiedz z biblioteki (KAG);
-nowy albo przestarzaly -> research. Prog i wiek: zmienne LABAI_ROUTE_SIM (0.81) i LABAI_ROUTE_MAX_DAYS (180).
-Prog skalibrowany 2026-11-16 na 5 tematach: pokryte >= 0.84, nowe <= 0.78."""
+"""Research/KAG switch: topic already researched (similar and recent report) -> answer from the library (KAG);
+new or outdated -> research. Threshold and age: env vars LABAI_ROUTE_SIM (0.81) and LABAI_ROUTE_MAX_DAYS (180).
+Threshold calibrated 2026-11-16 on 5 topics: covered >= 0.84, new <= 0.78."""
 import json
 import math
 import os
@@ -45,7 +45,7 @@ def decide(topic, embed=None, folder=None, today=None, log=True):
     maxd = int(os.environ.get("LABAI_ROUTE_MAX_DAYS", "180"))
     reps = report_topics(folder)
     if not reps:
-        res = {"route": "research", "reason": "Biblioteka nie ma jeszcze raportów - robię research.", "sim": 0.0}
+        res = {"route": "research", "reason": "The library has no reports yet - running research.", "sim": 0.0}
     else:
         need = [t for _, t, _ in reps if t not in _CACHE]
         if need:
@@ -59,14 +59,14 @@ def decide(topic, embed=None, folder=None, today=None, log=True):
             age = None
         if sim >= thr and (age is None or age <= maxd):
             res = {"route": "kag", "report": name,
-                   "reason": f"Ten temat był już badany: raport z {d} „{t[:80]}” (podobieństwo {sim:.2f}). "
-                             f"Odpowiadam z biblioteki (KAG). Nowy research mimo to: /research! {topic}"}
+                   "reason": f"This topic was already researched: report from {d} \"{t[:80]}\" (similarity {sim:.2f}). "
+                             f"Answering from the library (KAG). To run new research anyway: /research! {topic}"}
         elif sim >= thr:
             res = {"route": "research",
-                   "reason": f"Podobny raport z {d} ma {age} dni - robię nowy research, żeby objąć nowszą literaturę."}
+                   "reason": f"A similar report from {d} is {age} days old - running new research to cover newer literature."}
         else:
             res = {"route": "research",
-                   "reason": f"Nowy temat (najbliższy raport: {sim:.2f} „{t[:60]}”) - robię research."}
+                   "reason": f"New topic (closest report: {sim:.2f} \"{t[:60]}\") - running research."}
         res.update(sim=round(sim, 3), match=t, age_days=age)
     if log:
         try:

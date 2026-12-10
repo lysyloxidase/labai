@@ -1,10 +1,10 @@
-"""Porzadkowanie grafu: przeliczenie zrodel, przeniesienie encji jednorazowych do podfolderu."""
+"""Graph tidy-up: recount sources, move single-source entities to a subfolder."""
 import re
 import shutil
 from pathlib import Path
 
 VAULT = Path.home() / "labai" / "vault"
-NOTES = VAULT / "graf"
+NOTES = VAULT / "graf"  # pl-ok: existing vault folder name
 RARE = NOTES / "single"
 
 
@@ -39,7 +39,7 @@ def tidy(apply=False):
             except OSError:
                 skipped += 1
                 continue
-        if n_src <= 1:          # encja of jednej pracy, prawie bez powiazan
+        if n_src <= 1:          # entity from a single paper, with almost no links
             moved += 1
             if apply:
                 try:
@@ -49,9 +49,9 @@ def tidy(apply=False):
         else:
             kept += 1
     if skipped:
-        print(f"Pominięto {skipped} nieczytelnych plików.")
-    print(f"{'Przeniesiono' if apply else 'Do przeniesienia'}: {moved} encji jednorazowych;"
-          f" zostaje w głównym grafie: {kept}")
+        print(f"Skipped {skipped} unreadable files.")
+    print(f"{'Moved' if apply else 'To move'}: {moved} single-source entities;"
+          f" staying in the main graph: {kept}")
     if not apply:
         print("Run with --apply to execute.")
 

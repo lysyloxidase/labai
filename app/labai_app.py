@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""LabAI - lokalna aplikacja: czat + RAG + dodawanie dokumentow (przycisk i folder na pulpicie)."""
+"""LabAI - local app: chat + RAG + adding documents (button and a folder on the desktop)."""
 import shutil
 import subprocess
 import threading
@@ -22,9 +22,9 @@ MODEL = "qwen35-rag"
 COLLECTION = "labai_docs"
 RAW = Path.home() / "labai" / "data" / "raw"
 PARSED = Path.home() / "labai" / "data" / "parsed"
-SYSTEM = ("Jesteś asystentem naukowym. Odpowiadasz po polsku, wyłącznie na podstawie "
-          "dostarczonych sources, cytując numer źródła w nawiasie, np. [1]. "
-          "Jeśli źródła nie zawierają odpowiedzi, mówisz to wprost.")
+SYSTEM = ("You are a research assistant. You answer in English, only on the basis of the "
+          "provided sources, citing the source number in brackets, e.g. [1]. "
+          "If the sources do not contain the answer, you say so plainly.")
 
 Settings.embed_model = OllamaEmbedding(model_name="qwen3-embedding:0.6b", base_url=OLLAMA)
 Settings.llm = Ollama(model=MODEL, base_url=OLLAMA, request_timeout=300.0,
@@ -35,7 +35,7 @@ PARSED.mkdir(parents=True, exist_ok=True)
 
 
 def win_folder(kind):
-    """Sciezka do folderu Windows (Desktop / UserProfile) widziana z Ubuntu."""
+    """Path to a Windows folder (Desktop / UserProfile) as seen from Ubuntu."""
     cmd = "[Environment]::GetFolderPath('Desktop')" if kind == "desktop" else "$env:USERPROFILE"
     out = subprocess.run(["powershell.exe", "-NoProfile", "-Command", cmd],
                          capture_output=True, text=True, timeout=10).stdout.strip()
@@ -44,11 +44,11 @@ def win_folder(kind):
 
 def resolve_inbox():
     try:
-        p = win_folder("desktop") / "LabAI - wrzuc tutaj"
+        p = win_folder("desktop") / "LabAI - wrzuc tutaj"  # pl-ok: existing inbox folder name on the desktop
     except Exception:
         p = Path.home() / "labai" / "data" / "inbox"
     p.mkdir(parents=True, exist_ok=True)
-    (p / "dodane").mkdir(exist_ok=True)
+    (p / "dodane").mkdir(exist_ok=True)  # pl-ok: existing "added" subfolder name
     return p
 
 
@@ -73,12 +73,12 @@ class LabAI(ctk.CTk):
         self.index = None
         self.engine = None
         self.history = []
-        self.pending = {}          # pliki w skrzynce: nazwa -> rozmiar przy ostatnim sprawdzeniu
+        self.pending = {}          # files in the inbox: name -> size at the last check
         self.ingesting = False
 
         top = ctk.CTkFrame(self)
         top.pack(fill="x", padx=12, pady=(12, 6))
-        self.add_btn = ctk.CTkButton(top, text="Dodaj dokumenty", width=150, command=self.add_documents)
+        self.add_btn = ctk.CTkButton(top, text="Add documents", width=150, command=self.add_documents)
         self.add_btn.pack(side="left", padx=8, pady=8)
         self.status = ctk.CTkLabel(top, text="Connecting…", anchor="w")
         self.status.pack(side="left", fill="x", expand=True, padx=8)
@@ -90,21 +90,21 @@ class LabAI(ctk.CTk):
         bar = ctk.CTkFrame(self)
         bar.pack(fill="x", padx=12, pady=(0, 12))
         self.rag_on = ctk.BooleanVar(value=True)
-        ctk.CTkCheckBox(bar, text="Użyj moich dokumentów",
+        ctk.CTkCheckBox(bar, text="Use my documents",
                         variable=self.rag_on).pack(side="left", padx=(8, 10))
-        self.entry = ctk.CTkEntry(bar, placeholder_text="Zadaj pytanie i naciśnij Enter...",
+        self.entry = ctk.CTkEntry(bar, placeholder_text="Ask a question and press Enter...",
                                   font=("Sans", 14))
         self.entry.pack(side="left", fill="x", expand=True, padx=(0, 8), pady=8)
         self.entry.bind("<Return>", lambda e: self.send())
-        self.send_btn = ctk.CTkButton(bar, text="Wyślij", width=90, command=self.send)
+        self.send_btn = ctk.CTkButton(bar, text="Send", width=90, command=self.send)
         self.send_btn.pack(side="left", padx=(0, 8))
 
-        self.append("LabAI", f"Gotowy. Zadaj pytanie, użyj przycisku albo przeciągnij PDF-y "
-                             f"na folder „{INBOX.name}” na pulpicie.")
+        self.append("LabAI", f"Ready. Ask a question, use the button or drag PDFs "
+                             f"onto the \"{INBOX.name}\" folder on the desktop.")
         threading.Thread(target=self.refresh_status, daemon=True).start()
         self.after(2000, self.poll_inbox)
 
-    # --- baza (leniwie) ---
+    # --- database (lazy) ---
     def get_index(self):
         if self.index is None:
             self.client = QdrantClient(host="localhost", port=6333)
@@ -121,9 +121,9 @@ class LabAI(ctk.CTk):
             self.get_index()
             n_docs = len(list(PARSED.glob("*.md")))
             n_frag = self.client.count(COLLECTION).count
-            txt = f"Dokumentów: {n_docs}   |   fragmentów w bazie: {n_frag}"
+            txt = f"Documents: {n_docs}   |   chunks indexed: {n_frag}"
         except Exception as e:
-            txt = f"Baza niedostępna (czy Docker działa?): {e}"
+            txt = f"Database unavailable (is Docker running?): {e}"
         self.after(0, lambda: self.status.configure(text=txt))
 
     # --- UI ---
@@ -136,13 +136,13 @@ class LabAI(ctk.CTk):
     def set_status(self, text):
         self.after(0, lambda: self.status.configure(text=text))
 
-    # --- skrzynka na pulpicie: sprawdzana co 3 sekundy ---
+    # --- desktop inbox: checked every 3 seconds ---
     def poll_inbox(self):
         try:
             ready = []
             for p in INBOX.glob("*.pdf"):
                 size = p.stat().st_size
-                if self.pending.get(p.name) == size:   # rozmiar stabilny = kopiowanie skonczone
+                if self.pending.get(p.name) == size:   # stable size = copying finished
                     ready.append(p)
                 self.pending[p.name] = size
             if ready and not self.ingesting:
@@ -151,9 +151,9 @@ class LabAI(ctk.CTk):
             pass
         self.after(3000, self.poll_inbox)
 
-    # --- dodawanie dokumentow ---
+    # --- adding documents ---
     def add_documents(self):
-        files = filedialog.askopenfilenames(title="Wybierz pliki PDF",
+        files = filedialog.askopenfilenames(title="Choose PDF files",
                                             initialdir=windows_downloads(),
                                             filetypes=[("PDF", "*.pdf")])
         if files and not self.ingesting:
@@ -170,33 +170,33 @@ class LabAI(ctk.CTk):
                 if md_path.exists():
                     skipped += 1
                 else:
-                    self.set_status(f"Parsuję: {src.name}")
+                    self.set_status(f"Parsing: {src.name}")
                     shutil.copy(src, RAW / src.name)
                     md = pymupdf4llm.to_markdown(str(src))
                     md_path.write_text(md, encoding="utf-8")
-                    self.set_status(f"Indeksuję: {src.name}")
+                    self.set_status(f"Indexing: {src.name}")
                     idx.insert(Document(text=md, metadata={"file_name": md_path.name}))
                     added += 1
                 if from_inbox:
-                    shutil.move(str(src), str(INBOX / "dodane" / src.name))
+                    shutil.move(str(src), str(INBOX / "dodane" / src.name))  # pl-ok: existing "added" subfolder name
                     self.pending.pop(src.name, None)
-            msg = f"Dodano {added} dokument(ów)."
+            msg = f"Added {added} document(s)."
             if skipped:
-                msg += f" Pominięto {skipped} (już były w bazie)."
+                msg += f" Skipped {skipped} (already indexed)."
         except Exception as e:
-            msg = f"Błąd podczas dodawania: {e}"
+            msg = f"Error while adding: {e}"
         self.ingesting = False
         self.after(0, lambda: self.append("LabAI", msg))
         threading.Thread(target=self.refresh_status, daemon=True).start()
 
-    # --- czat ---
+    # --- chat ---
     def send(self):
         q = self.entry.get().strip()
         if not q:
             return
         self.entry.delete(0, "end")
-        self.append("Ty", q)
-        self.send_btn.configure(state="disabled", text="Myślę…")
+        self.append("You", q)
+        self.send_btn.configure(state="disabled", text="Thinking…")
         threading.Thread(target=self.work, args=(q,), daemon=True).start()
 
     def work(self, q):
@@ -206,7 +206,7 @@ class LabAI(ctk.CTk):
                 resp = self.engine.query(q)
                 srcs = "\n".join(f"[{i}] {n.metadata.get('file_name')}"
                                  for i, n in enumerate(resp.source_nodes, 1))
-                text = f"{resp.response}\n\nŹródła:\n{srcs}"
+                text = f"{resp.response}\n\nSources:\n{srcs}"
             else:
                 c = ollama.Client(host=OLLAMA)
                 self.history.append({"role": "user", "content": q})
@@ -214,9 +214,9 @@ class LabAI(ctk.CTk):
                 text = r.message.content
                 self.history.append({"role": "assistant", "content": text})
         except Exception as e:
-            text = f"Błąd: {e}"
+            text = f"Error: {e}"
         self.after(0, lambda: (self.append("LabAI", text),
-                               self.send_btn.configure(state="normal", text="Wyślij")))
+                               self.send_btn.configure(state="normal", text="Send")))
 
 
 if __name__ == "__main__":

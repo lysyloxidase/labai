@@ -1,13 +1,13 @@
-"""Spolecznosci w grafie wiedzy (odpowiednik GraphRAG, bez ciezkich zaleznosci).
+"""Communities in the knowledge graph (a GraphRAG equivalent, without heavy dependencies).
 
-Graf LabAI ma ksztalt gwiazd wokol kilku hubow (ferroptosis, SLC7A11, p53...): setki encji
-polaczonych tylko z hubem. Kazdy algorytm wrzucilby je razem z hubem do jednego olbrzymiego
-skupiska, dlatego grupowanie idzie dwutorowo:
-  1. osie mechanistyczne - Louvain na grafie bez hubow (np. NRF2-KEAP1-p62, PINK1-Parkin),
-  2. sasiedztwa hubow - encje polaczone glownie z hubem, podzielone na geny/bialka,
-     zwiazki/leki, choroby i procesy, przypisane do najbardziej szczegolowego huba.
-Graf czytany jest przez kag.load_graph, wiec warianty nazw (Ferroptosis/ferroptosis,
-PARP inhibitor/inhibitors) sa juz polaczone, a encje zbyt ogolne pominiete.
+The LabAI graph is shaped like stars around a few hubs (ferroptosis, SLC7A11, p53...): hundreds of
+entities linked only to a hub. Any algorithm would lump them together with the hub into one huge
+cluster, so grouping runs on two tracks:
+  1. mechanism axes - Louvain on the graph without hubs (e.g. NRF2-KEAP1-p62, PINK1-Parkin),
+  2. hub neighbourhoods - entities linked mainly to a hub, split into genes/proteins,
+     compounds/drugs, diseases and processes, assigned to the most specific hub.
+The graph is read via kag.load_graph, so name variants (Ferroptosis/ferroptosis,
+PARP inhibitor/inhibitors) are already merged and overly generic entities are skipped.
 """
 import json
 import re
@@ -74,7 +74,7 @@ def build(log=print, min_size=8, max_clusters=40, hub_degree=40):
     hubset = set(hubs)
     log("Hubs: " + (", ".join(f"{N[h]['name']} ({deg[h]})" for h in hubs[:15]) or "none"))
 
-    # 1. osie mechanistyczne: Louvain na grafie bez hubow
+    # 1. mechanism axes: Louvain on the graph without hubs
     groups = []
     try:
         import networkx as nx
@@ -85,8 +85,8 @@ def build(log=print, min_size=8, max_clusters=40, hub_degree=40):
             for v in E[u]:
                 if v != u and v not in hubset and v not in generic:
                     G.add_edge(u, v)
-        # mala, zwarta skladowa to gotowa os; Louvain dzieli tylko duze skladowe
-        # (na pojedynczej skladowej zawsze by ja pocial, bo calosc ma zerowa modularnosc)
+        # a small, connected component is a ready-made axis; Louvain splits only large components
+        # (on a single component it would always cut it, because the whole has zero modularity)
         for comp in nx.connected_components(G):
             if len(comp) < min_size:
                 continue
@@ -100,8 +100,8 @@ def build(log=print, min_size=8, max_clusters=40, hub_degree=40):
         log("(networkx not installed - hub neighbourhoods only)")
     clustered = {u for grp in groups for u in grp}
 
-    # 2. sasiedztwa hubow: kazda pozostala encja trafia do najbardziej szczegolowego huba
-    #    (o najmniejszym stopniu), w podziale na rodzaj encji
+    # 2. hub neighbourhoods: every remaining entity goes to the most specific hub
+    #    (the one with the lowest degree), split by entity kind
     hood = defaultdict(list)
     for u in nodes:
         if u in hubset or u in clustered:
@@ -143,12 +143,13 @@ def build(log=print, min_size=8, max_clusters=40, hub_degree=40):
 
 
 def context_for(question, limit=3):
-    """Streszczenia spolecznosci pasujacych do pytania - do promptu systemowego."""
+    """Summaries of communities matching the question - for the system prompt."""
     try:
         data = json.loads(OUT.read_text(encoding="utf-8"))
     except Exception:
         return ""
-    words = {w for w in re.findall(r"[a-ząćęłńóśźż0-9-]{4,}", question.lower())}
+    # Polish letters in the class let questions typed in Polish split into words correctly
+    words = {w for w in re.findall(r"[a-ząćęłńóśźż0-9-]{4,}", question.lower())}  # pl-ok: matches user input
     scored = []
     for c in data:
         hay = (c["name"] + " " + c["summary"] + " " + " ".join(c["members"]) + " "

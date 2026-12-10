@@ -37,10 +37,10 @@ for u, vs in E.items():
                 signed[(u, v)] = s
 total = sum(lab_cnt.values())
 pos = sum(1 for s in signed.values() if s > 0)
-print(f"1. ZNAKI: {total} relacji z etykieta, ze znakiem {len(signed)} "
+print(f"1. SIGNS: {total} labelled relations, {len(signed)} with a sign "
       f"({100 * len(signed) // max(1, total)}%): plus {pos}, minus {len(signed) - pos}")
 uns = collections.Counter({l: c for l, c in lab_cnt.items() if not sign(l)})
-print("   najczestsze bez znaku:", ", ".join(f"{l} ({c})" for l, c in uns.most_common(10)))
+print("   most common unsigned:", ", ".join(f"{l} ({c})" for l, c in uns.most_common(10)))
 
 DG = nx.DiGraph()
 for (u, v), s in signed.items():
@@ -48,8 +48,8 @@ for (u, v), s in signed.items():
 cyc = list(nx.simple_cycles(DG, length_bound=4))
 by_len = collections.Counter(len(c) for c in cyc)
 nohub = [c for c in cyc if not set(c) & hub]
-print(f"2. PETLE: {len(cyc)} cykli (dl. 2: {by_len[2]}, 3: {by_len[3]}, 4: {by_len[4]}), "
-      f"bez hubow: {len(nohub)}, z tego dl. 3-4: {sum(1 for c in nohub if len(c) > 2)}")
+print(f"2. LOOPS: {len(cyc)} cycles (len 2: {by_len[2]}, 3: {by_len[3]}, 4: {by_len[4]}), "
+      f"without hubs: {len(nohub)}, of which len 3-4: {sum(1 for c in nohub if len(c) > 2)}")
 for c in sorted(nohub, key=lambda c: -len(c))[:6]:
     ring = list(zip(c, c[1:] + c[:1]))
     prod = 1
@@ -57,22 +57,22 @@ for c in sorted(nohub, key=lambda c: -len(c))[:6]:
         prod *= DG[a][b]["s"]
     papers = set().union(*(set(N[a]["docs"]) & set(N[b]["docs"]) for a, b in ring))
     chain = " ".join(f"{N[a]['name']} {'→' if DG[a][b]['s'] > 0 else '⊣'}" for a, b in ring)
-    print(f"   {'wzmacniajaca ' if prod > 0 else 'stabilizujaca'}: {chain} {N[c[0]]['name']}"
-          f"   ({len(papers)} prac)")
+    print(f"   {'reinforcing' if prod > 0 else 'balancing  '}: {chain} {N[c[0]]['name']}"
+          f"   ({len(papers)} papers)")
 
-print("3. ODWROTNA INZYNIERIA (wejscia do fenotypu):")
+print("3. REVERSE ENGINEERING (inputs to a phenotype):")
 for ph in ["ferroptosis resistance", "PARP inhibitor resistance", "chemoresistance",
            "radioresistance", "senescence", "neurodegeneration"]:
     sid = kag._lookup(g, kag._compact(ph))
     if not sid:
-        print(f"   {ph}: brak w grafie")
+        print(f"   {ph}: not in the graph")
         continue
     inc1 = [u for u in E if (u, sid) in signed]
     inc2 = {w for u in inc1 for w in E if (w, u) in signed and w != sid}
-    print(f"   {N[sid]['name']}: bezposrednich wejsc ze znakiem {len(inc1)} "
-          f"(w tym hubow {sum(1 for u in inc1 if u in hub)}), 2 kroki wstecz: {len(inc2)} wezlow")
+    print(f"   {N[sid]['name']}: direct signed inputs {len(inc1)} "
+          f"(hubs among them {sum(1 for u in inc1 if u in hub)}), 2 steps back: {len(inc2)} nodes")
 
-print("4. UKRYTE POWIAZANIA (model ABC), A = inhibitory PARP:")
+print("4. HIDDEN LINKS (ABC model), A = PARP inhibitors:")
 A = kag._lookup(g, "parpinhibitors")
 if A:
     docs = lambda x: set(N[x]["docs"])
@@ -89,9 +89,9 @@ if A:
             if ab and bc and not ab & bc:
                 cands[C].add(B)
     multi = sorted(((C, Bs) for C, Bs in cands.items() if len(Bs) >= 2), key=lambda x: -len(x[1]))
-    print(f"   kandydatow C: {len(cands)}; z >=2 niezaleznymi ogniwami: {len(multi)}; "
-          f"z >=3: {sum(1 for _, b in multi if len(b) >= 3)}")
+    print(f"   C candidates: {len(cands)}; with >=2 independent links: {len(multi)}; "
+          f"with >=3: {sum(1 for _, b in multi if len(b) >= 3)}")
     for C, Bs in multi[:6]:
-        print(f"   {N[A]['name']} ~ {N[C]['name']}  przez: {', '.join(N[b]['name'] for b in list(Bs)[:4])}")
+        print(f"   {N[A]['name']} ~ {N[C]['name']}  via: {', '.join(N[b]['name'] for b in list(Bs)[:4])}")
 else:
-    print("   brak encji PARP inhibitors")
+    print("   no PARP inhibitors entity")

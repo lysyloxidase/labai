@@ -1,15 +1,15 @@
-"""KAG-lite: Knowledge Augmented Generation na grafie i bibliotece LabAI.
+"""KAG-lite: Knowledge Augmented Generation over the LabAI graph and library.
 
-Odpowiedz powstaje w pieciu krokach:
-  1. plan                  typ pytania i do 3 podpytan (uproszczona forma logiczna KAG)
-  2. linkowanie encji      pytanie -> encje grafu (n-gramy nazw + encje wskazane przez model)
-  3. rozumowanie w grafie  sciezki miedzy encjami, wspolni sasiedzi, najwazniejsze relacje
-  4. wyszukiwanie sterowane grafem
-                           fragmenty z Qdrant; premia dla dokumentow, z ktorych pochodza
-                           fakty grafu (wzajemny indeks graf <-> tekst przez sekcje Sources)
-  5. odpowiedz             graf jako mapa polaczen, fragmenty jako dowody [n]
+The answer is built in five steps:
+  1. plan                  question type and up to 3 sub-questions (simplified KAG logical form)
+  2. entity linking        question -> graph entities (name n-grams + entities named by the model)
+  3. graph reasoning       paths between entities, shared neighbours, most important relations
+  4. graph-guided retrieval
+                           passages from Qdrant; a boost for documents that the graph facts
+                           come from (mutual graph <-> text index via the Sources sections)
+  5. answer                graph as a map of connections, passages as evidence [n]
 
-Modul jest niezalezny od czatu i niczego w nim nie zmienia.
+The module is independent of the chat and changes nothing in it.
 Test:  python app/kag.py "what connects ferroptosis and PARP inhibitor resistance?"
 """
 import heapq
@@ -32,15 +32,15 @@ QDRANT_HOST = os.environ.get("LABAI_QDRANT", "localhost")
 QDRANT_PORT = int(os.environ.get("LABAI_QDRANT_PORT", "6333"))
 COLLECTION = os.environ.get("LABAI_COLLECTION", "labai_docs")
 VAULT = Path(os.environ.get("LABAI_VAULT", Path.home() / "labai" / "vault"))
-NOTES = VAULT / "graf"
-SOURCES = VAULT / "zrodla"
+NOTES = VAULT / "graf"  # pl-ok: existing vault folder name (graph notes)
+SOURCES = VAULT / "zrodla"  # pl-ok: existing vault folder name (source notes)
 
 LINK = re.compile(r"\[\[([^\]|#]+)(?:[#|][^\]]*)?\]\]")
 GREEK = {"α": "alpha", "β": "beta", "γ": "gamma", "δ": "delta", "ε": "epsilon", "ζ": "zeta",
          "η": "eta", "θ": "theta", "ι": "iota", "κ": "kappa", "λ": "lambda", "μ": "mu",
          "ν": "nu", "ξ": "xi", "π": "pi", "ρ": "rho", "σ": "sigma", "τ": "tau",
          "υ": "upsilon", "φ": "phi", "χ": "chi", "ψ": "psi", "ω": "omega"}
-# encje zbyt ogolne, by laczyc przez nie mechanizmy (nie sa wezlami posrednimi sciezek)
+# entities too generic to link mechanisms through (never used as intermediate path nodes)
 GENERIC = {"cancer", "cancers", "tumor", "tumors", "tumour", "tumours", "disease", "diseases",
            "cell", "cells", "cancercells", "tumorcells", "patient", "patients", "therapy",
            "therapies", "treatment", "treatments", "mice", "mouse", "human", "humans",
@@ -51,7 +51,7 @@ GENERIC = {"cancer", "cancers", "tumor", "tumors", "tumour", "tumours", "disease
            "signalling", "regulation", "activation", "inhibition", "inhibitor", "inhibitors",
            "death", "celldeath", "survival", "progression", "growth", "proliferation",
            "efficacy", "outcome", "outcomes", "prognosis"}
-# pojedyncze slowa pytania, ktorych nie traktujemy jako nazw encji
+# single question words that are never treated as entity names
 STOP = {"the", "and", "for", "with", "what", "which", "how", "why", "does", "are", "was",
         "that", "this", "from", "into", "role", "roles", "link", "links", "linked", "connect",
         "connects", "connected", "between", "cause", "causes", "effect", "effects",
@@ -61,7 +61,7 @@ STOP = {"the", "and", "for", "with", "what", "which", "how", "why", "does", "are
 TYPES = {"connection", "mechanism", "comparison", "fact", "open"}
 
 
-# ---------------------------------------------------------------- normalizacja nazw
+# ---------------------------------------------------------------- name normalisation
 
 def _tok(s):
     s = "".join(GREEK.get(ch, ch) for ch in (s or "").lower())
@@ -73,8 +73,8 @@ def _compact(s):
     return _tok(s).replace(" ", "")
 
 
-# Znaki relacji. Kolejnosc ma znaczenie: "deubiquitinates" zawiera "ubiquitinat",
-# "inactivates" zawiera "activat", "contributes to resistance" ma byc minusem.
+# Relation signs. Order matters: "deubiquitinates" contains "ubiquitinat",
+# "inactivates" contains "activat", "contributes to resistance" must be a minus.
 SIGN_RULES = [("deubiquitinat", 1), ("positively", 1), ("negatively", -1), ("confers resistance", -1),
               ("against", -1), ("protects from", -1), ("treat", -1), ("inactivat", -1),
               ("ubiquitinat", -1), ("destabiliz", -1), ("inhibit", -1), ("suppress", -1),
@@ -89,7 +89,7 @@ SIGN_RULES = [("deubiquitinat", 1), ("positively", 1), ("negatively", -1), ("con
               ("elevat", 1), ("boost", 1), ("augment", 1), ("sensitiz", 1), ("accelerat", 1),
               ("amplif", 1), ("stimulat", 1), ("mediat", 1), ("contribut", 1), ("required for", 1),
               ("essential", 1), ("support", 1), ("maintain", 1), ("lead", 1), ("result", 1)]
-# czasowniki bez kierunku: znak przy nich nie ma sensu (TME nie jest wielkoscia do zwiekszenia)
+# verbs without direction: a sign makes no sense for them (TME is not a quantity to increase)
 NO_DIR = ("shape", "reshap", "remodel", "encompass", "includ", "compris", "contain", "consist",
           "part of", "type of", "kind of", "form of", "subtype", "characteriz", "defin", "mark",
           "biomarker", "indicat", "linked", "associat", "correlat", "relat", "modulat", "regulat",
@@ -103,8 +103,8 @@ def lex_sign(phrase):
 
 
 def fix_sign(phrase, s):
-    """Korekta znaku podanego przez model: jednoznaczny czasownik wygrywa ('treats' zawsze -),
-    czasownik bez kierunku ('shapes', 'encompasses') zdejmuje znak. Zwraca +1, -1 albo None."""
+    """Corrects the sign given by the model: an unambiguous verb wins ('treats' is always -),
+    a verb without direction ('shapes', 'encompasses') removes the sign. Returns +1, -1 or None."""
     lx = lex_sign(phrase)
     if lx:
         return lx
@@ -115,27 +115,27 @@ def fix_sign(phrase, s):
 
 
 def edge_sign(g, u, v):
-    """Znak relacji u -> v: jawny z ekstrakcji, a dla starych etykiet - ze slownika."""
+    """Sign of the relation u -> v: explicit from extraction, or from the lexicon for old labels."""
     s = g["sign"].get((u, v))
     return s if s is not None else lex_sign(g["edges"].get(u, {}).get(v, ""))
 
 
 def _family(k):
-    """Wspolny klucz wariantow jednej encji: inhibitor/inhibitors/inhibition, liczba mnoga.
-    Krotkich nazw (RAS, ROS, AKT) nie ruszamy, zeby nie skleic roznych bytow."""
+    """Shared key for variants of one entity: inhibitor/inhibitors/inhibition, plurals.
+    Short names (RAS, ROS, AKT) are left alone so that different entities are not merged."""
     k = re.sub(r"(inhibition|inhibitors)$", "inhibitor", k)
     if len(k) >= 5 and k.endswith("s") and not k.endswith("ss"):
         k = k[:-1]
     return k
 
 
-# ---------------------------------------------------------------- graf
+# ---------------------------------------------------------------- graph
 
 _G = {"t": 0.0, "data": None}
 
 
 def load_graph(max_age=600):
-    """Wczytuje notatki encji z vault/graf. Wynik trzymany w pamieci przez max_age sekund."""
+    """Loads entity notes from the vault graph folder. The result is cached in memory for max_age seconds."""
     if _G["data"] is not None and time.time() - _G["t"] < max_age:
         return _G["data"]
     nodes, raw = {}, {}
@@ -162,14 +162,14 @@ def load_graph(max_age=600):
             if key and sid not in compact[key]:
                 compact[key].append(sid)
 
-    # Wyrownanie wiedzy (KAG "knowledge alignment"): warianty tej samej encji zapisane
-    # w grafie osobno (PARP inhibitor / inhibitors / inhibition / PARPi) lacza sie na czas
-    # rozumowania w jeden wezel. Notatki w vault zostaja bez zmian.
+    # Knowledge alignment (KAG): variants of the same entity stored separately in the graph
+    # (PARP inhibitor / inhibitors / inhibition / PARPi) are merged into one node for
+    # reasoning. The notes in the vault stay unchanged.
     fam = defaultdict(list)
     for sid, nd in nodes.items():
         fam[_family(_compact(nd["name"]))].append(sid)
     for k in [k for k in fam if k.endswith("i") and 4 <= len(k) <= 8]:
-        if k in fam and (k[:-1] + "inhibitor") in fam:      # skrot typu PARPi
+        if k in fam and (k[:-1] + "inhibitor") in fam:      # abbreviation such as PARPi
             fam[k[:-1] + "inhibitor"] += fam.pop(k)
     canon = {}
     for members in fam.values():
@@ -192,23 +192,23 @@ def load_graph(max_age=600):
             sid = ids[0] if ids else None
         return canon.get(sid, sid) if sid else None
 
-    edges = defaultdict(dict)       # edges[u][v] = etykieta relacji "u <etykieta> v"
+    edges = defaultdict(dict)       # edges[u][v] = relation label "u <label> v"
 
-    sign = {}                       # (u, v) -> +1 / -1, gdy ekstrakcja zapisala znak efektu
+    sign = {}                       # (u, v) -> +1 / -1, when extraction recorded the effect sign
 
     def add(u, v, lab, s=None):
         if not u or not v or u == v:
             return
-        if s is not None:           # relacja ze znakiem wygrywa z dawnymi etykietami bez znaku
+        if s is not None:           # a signed relation wins over old unsigned labels
             sign[(u, v)] = s
             edges[u][v] = lab
         elif (u, v) not in sign and (lab or v not in edges[u]):
             edges[u][v] = lab or edges[u].get(v, "")
         edges[v].setdefault(u, "")
 
-    # Formaty z graph.py:  "- rel → [[B|B]]"  = wlasciciel notatki <rel> B
-    #                      "- [[A|A]] → rel"  = A <rel> wlasciciel notatki
-    #                      "- [[A]] — rel → [[B]]" = A <rel> B
+    # Formats from graph.py:  "- rel → [[B|B]]"  = note owner <rel> B
+    #                         "- [[A|A]] → rel"  = A <rel> note owner
+    #                         "- [[A]] — rel → [[B]]" = A <rel> B
     for sid, t in raw.items():
         lb = re.search(r"## Links\n(.*?)(?=\n## |\Z)", t, re.S)
         if lb:
@@ -240,7 +240,7 @@ def load_graph(max_age=600):
             nodes[head]["docs"] = list(dict.fromkeys(nodes[head]["docs"] + nodes[s]["docs"]))[:300]
             nodes[head]["nsrc"] += nodes[s]["nsrc"]
 
-    srcurl = {}                     # notatka zrodlowa -> url/DOI dokumentu (wzajemny indeks)
+    srcurl = {}                     # source note -> document url/DOI (mutual index)
     for f in SOURCES.glob("*.md"):
         try:
             head = f.read_text(encoding="utf-8", errors="replace")[:1500]
@@ -268,7 +268,7 @@ def _lookup(g, gram):
 
 
 def link_entities(g, question, extra=(), limit=6):
-    """Encje grafu wymienione w pytaniu: najdluzsze n-gramy najpierw, bez nakladania sie."""
+    """Graph entities mentioned in the question: longest n-grams first, without overlap."""
     toks = _tok(question).split()
     used = [False] * len(toks)
     found, spans = [], []
@@ -287,8 +287,8 @@ def link_entities(g, question, extra=(), limit=6):
                 spans.append((i, n))
                 for j in range(i, i + n):
                     used[j] = True
-    # "ferroptosis resistance" -> takze "ferroptosis": dluzsza nazwa jest precyzyjna,
-    # ale wezel ogolniejszy ma zwykle wielokrotnie wiecej polaczen
+    # "ferroptosis resistance" -> also "ferroptosis": the longer name is precise,
+    # but the more general node usually has many times more connections
     for i, n in spans:
         for m in range(n - 1, 0, -1):
             for k in range(i, i + n - m + 1):
@@ -298,7 +298,7 @@ def link_entities(g, question, extra=(), limit=6):
                 sid = _lookup(g, gram)
                 if sid and sid not in found:
                     found.append(sid)
-    for name in extra:                      # encje, ktore model wskazal w planie
+    for name in extra:                      # entities the model named in the plan
         key = _compact(name)
         if len(key) >= 3 and key not in GENERIC:
             sid = _lookup(g, key)
@@ -312,7 +312,7 @@ def link_entities(g, question, extra=(), limit=6):
 
 
 def triple(g, u, v):
-    """Relacja miedzy u i v w kierunku, w ktorym zostala zapisana."""
+    """Relation between u and v, in the direction it was recorded."""
     e = g["edges"]
     if e.get(u, {}).get(v):
         return (u, e[u][v], v)
@@ -322,8 +322,8 @@ def triple(g, u, v):
 
 
 def _dijkstra(g, a, b, max_hops, banned_nodes, banned_edges):
-    """Najtansza sciezka a->b. Wejscie do wezla posredniego kosztuje 1 + 0.7*ln(1+stopien),
-    wiec sciezki przez wezly-huby (np. 'apoptosis') przegrywaja z konkretnymi ogniwami."""
+    """Cheapest path a->b. Entering an intermediate node costs 1 + 0.7*ln(1+degree),
+    so paths through hub nodes (e.g. 'apoptosis') lose to specific links."""
     E, deg = g["edges"], g["deg"]
     best = {a: 0.0}
     heap = [(0.0, 0, a, (a,))]
@@ -346,9 +346,9 @@ def _dijkstra(g, a, b, max_hops, banned_nodes, banned_edges):
 
 
 def k_paths(g, a, b, max_hops=4, k=2, slack=1.4):
-    """Do k roznych sciezek; kolejne omijaja wezly posrednie (i krawedz bezposrednia) poprzednich
-    i sa przyjmowane tylko, gdy kosztuja najwyzej slack x tyle co najlepsza - objazdy przez
-    ogolne wezly (np. apoptosis) odpadaja."""
+    """Up to k distinct paths; each next one avoids the intermediate nodes (and the direct edge) of
+    the previous ones and is accepted only if it costs at most slack x the best one - detours through
+    generic nodes (e.g. apoptosis) are dropped."""
     out, bn, be, best = [], set(), set(), None
     for _ in range(k):
         p, cost = _dijkstra(g, a, b, max_hops, bn, be)
@@ -363,7 +363,7 @@ def k_paths(g, a, b, max_hops=4, k=2, slack=1.4):
 
 
 def common_neighbors(g, ids, limit=8):
-    """Wezly polaczone bezposrednio z co najmniej dwiema encjami pytania - kandydaci na ogniwo."""
+    """Nodes directly linked to at least two question entities - candidate links."""
     if len(ids) < 2:
         return []
     hit = defaultdict(set)
@@ -385,9 +385,9 @@ GENERIC_STEMS = {w[:6] for w in GENERIC if len(w) >= 5}
 
 
 def neighborhood(g, x, limit=6, qstems=frozenset()):
-    """Sasiedzi encji: najpierw ci, ktorych relacja, nazwa lub opis pasuja do pytania
-    ("which deubiquitinases..." -> relacje "deubiquitinates", "stabilizes"), potem
-    najczesciej opisywani. Przy limit=0 zwraca tylko pasujacych."""
+    """Neighbours of an entity: first those whose relation, name or description match the question
+    ("which deubiquitinases..." -> relations "deubiquitinates", "stabilizes"), then the most
+    frequently described ones. With limit=0 returns only the matching ones."""
     N = g["nodes"]
     vs = [v for v in g["edges"].get(x, {}) if v not in g["generic"]]
 
@@ -408,7 +408,7 @@ def neighborhood(g, x, limit=6, qstems=frozenset()):
 
 
 def _contains(longer, shorter):
-    """Czy sciezka shorter jest spojnym fragmentem longer (w dowolnym kierunku)."""
+    """Whether path `shorter` is a contiguous segment of `longer` (in either direction)."""
     n, m = len(longer), len(shorter)
     if m >= n:
         return False
@@ -446,12 +446,12 @@ def graph_reasoning(g, ids, qstems=frozenset()):
 
 
 def provenance(g, ids, paths, rels):
-    """Dokumenty, z ktorych pochodza fakty grafu (wzajemny indeks graf <-> tekst)."""
+    """Documents the graph facts come from (mutual graph <-> text index)."""
     N = g["nodes"]
     docs = []
     for u, _, v in rels:
         both = set(N[u]["docs"]) & set(N[v]["docs"])
-        if not both:        # np. OTUD3 -> SLC7A11: relacja pochodzi z pracy o wezszej encji
+        if not both:        # e.g. OTUD3 -> SLC7A11: the relation comes from a paper on the narrower entity
             both = set(min((N[u]["docs"], N[v]["docs"]), key=len)[:3])
         docs += sorted(both)
     for p in paths:
@@ -575,7 +575,7 @@ def _qdrant():
         from qdrant_client import QdrantClient
         c = QdrantClient(host=QDRANT_HOST, port=QDRANT_PORT, timeout=30)
         vec = c.get_collection(COLLECTION).config.params.vectors
-        if isinstance(vec, dict):           # wektory nazwane (np. tryb hybrydowy LlamaIndex)
+        if isinstance(vec, dict):           # named vectors (e.g. LlamaIndex hybrid mode)
             name = "text-dense" if "text-dense" in vec else next(iter(vec))
             size = vec[name].size
         else:
@@ -595,14 +595,15 @@ def _embed(text):
 
 
 def _is_report(pl):
-    """Raporty LabAI to synteza tego samego modelu - nie moga byc dowodem (cytat w kolko)."""
+    """LabAI reports are syntheses by the same model - they cannot be evidence (circular citation)."""
     title = str(pl.get("title") or pl.get("file_name") or "")
     kind = str(pl.get("kind") or "").lower()
-    return title.upper().startswith("RAPORT") or "raport" in kind or "report" in kind
+    # the Polish-spelled report title prefix and kind are existing index markers in Qdrant
+    return title.upper().startswith("RAPORT") or "raport" in kind or "report" in kind  # pl-ok: index marker
 
 
 def search(query, limit=25, urls=None):
-    """Wyszukiwanie gestym wektorem; z urls - tylko wsrod dokumentow o tych DOI/URL."""
+    """Dense-vector search; with urls - only among documents with these DOIs/URLs."""
     c, name, size = _qdrant()
     v = _embed(query)
     if size and len(v) != size:
@@ -615,7 +616,7 @@ def search(query, limit=25, urls=None):
     try:
         pts = c.query_points(COLLECTION, query=v, using=name, query_filter=flt,
                              limit=limit + 8, with_payload=True).points
-    except AttributeError:                  # starsze qdrant-client
+    except AttributeError:                  # older qdrant-client
         pts = c.search(COLLECTION, query_vector=(name, v) if name else v, query_filter=flt,
                        limit=limit + 8, with_payload=True)
     out = []
@@ -634,7 +635,7 @@ def search(query, limit=25, urls=None):
             continue
         dense = text.replace(" ", "")
         if text.count("<br>") > 4 or sum(ch.isalpha() for ch in dense) < 0.6 * max(1, len(dense)):
-            continue        # fragment z tabeli/rysunku - bez wartosci dowodowej
+            continue        # passage from a table/figure - no evidential value
         out.append({"score": float(p.score or 0.0), "text": text,
                     "title": str(pl.get("title") or pl.get("file_name") or ""),
                     "authors": str(pl.get("authors") or ""), "year": str(pl.get("year") or ""),
@@ -647,10 +648,10 @@ def search(query, limit=25, urls=None):
 
 def gather_passages(queries, prov, urls, log, graph_queries=(), per_query=25, keep=10,
                     max_per_doc=2, boost=0.08):
-    """Wyszukiwanie sterowane grafem (wzajemny indeks):
-    - zwykle zapytania; fragmenty z dokumentow stojacych za faktami grafu dostaja premie,
-    - dodatkowo zapytania zawezone filtrem do tych dokumentow (po DOI/URL z notatek zrodlowych),
-      zeby trafily do puli nawet wtedy, gdy zwykle wyszukiwanie ich nie wylowi."""
+    """Graph-guided retrieval (mutual index):
+    - plain queries; passages from documents behind the graph facts get a boost,
+    - additionally, queries filtered to those documents (by DOI/URL from the source notes),
+      so they reach the pool even when plain retrieval would not surface them."""
     urlset = {_nurl(u) for u in urls}
     provn = [p for p in (_compact(x)[:45] for x in prov) if len(p) >= 15]
     pool = {}
@@ -677,9 +678,9 @@ def gather_passages(queries, prov, urls, log, graph_queries=(), per_query=25, ke
                     consider(h, forced=True)
             except Exception as e:
                 log(f"  (graph-backed search failed: {e})")
-    # Premia i gwarantowane miejsce tylko dla fragmentow z dokumentow grafu, ktore sa mniej
-    # wiecej tak trafne jak reszta. Zapytanie zawezone do ~20 prac zawsze zwraca "najlepsze
-    # z nich", nawet slabe - bez progu graf wciagalby do odpowiedzi prace z boku tematu.
+    # Boost and a guaranteed slot only for passages from graph documents that are roughly
+    # as relevant as the rest. A query restricted to ~20 papers always returns "the best
+    # of them", even weak ones - without a floor the graph would pull off-topic papers into the answer.
     raw = sorted((h["score"] for h in pool.values()), reverse=True)
     floor = raw[min(len(raw), keep) - 1] - 0.03 if raw else 0.0
     for h in pool.values():
@@ -695,7 +696,7 @@ def gather_passages(queries, prov, urls, log, graph_queries=(), per_query=25, ke
         out.append(h)
         if len(out) >= keep:
             break
-    if sum(1 for h in out if h["linked"]) < 3:  # zawsze kilka fragmentow z dokumentow grafu
+    if sum(1 for h in out if h["linked"]) < 3:  # always a few passages from graph documents
         for h in ranked:
             if h["linked"] and h not in out:
                 out.append(h)
@@ -704,7 +705,7 @@ def gather_passages(queries, prov, urls, log, graph_queries=(), per_query=25, ke
     return out
 
 
-# ---------------------------------------------------------------- odpowiedz
+# ---------------------------------------------------------------- answer
 
 ANSWER = """You answer a biomedical research question for a scientist, using two kinds of evidence from their own library.
 
@@ -730,9 +731,9 @@ Write in English, plain prose, no headings, at most 350 words."""
 
 
 def anchor_passages(g, targets, ids, have, log):
-    """Po jednym fragmencie z wlasnych prac kazdego ogniwa grafu (lactate, OTUD3...), i tylko
-    takim, ktory wymienia to ogniwo - zeby odpowiedz mogla je cytowac zamiast pisac 'graph only'
-    albo twierdzic, ze biblioteka o nim milczy."""
+    """One passage from the own papers of each graph link (lactate, OTUD3...), and only one that
+    mentions that link - so the answer can cite it instead of writing 'graph only'
+    or claiming the library is silent about it."""
     N = g["nodes"]
     seen = {_compact(h["title"])[:60] for h in have}
     focus = " ".join(N[x]["name"] for x in ids[:2])
@@ -763,8 +764,8 @@ GAP = re.compile(r"\b(?:does|do) not (?:address|answer|cover|provide|mention|dis
 
 
 def guard_gaps(text, known):
-    """Zdanie 'biblioteka nie mowi o X' sprawdzane z grafem: gdy X jest ogniwem grafu
-    zwiazanym z pytaniem, dopisujemy ⚠ - biblioteka X zna, tylko fragmenty go nie objely."""
+    """A 'the library does not cover X' sentence is checked against the graph: when X is a graph
+    link related to the question, a ⚠ is appended - the library knows X, the passages just missed it."""
     parts = re.split(r"(?<=[.!?])(\s+)", text)
     cited = " ".join(s.lower() for s in parts if re.search(r"\[\d+\]", s))
     pat = lambda k: r"(?<![\w-])" + re.escape(k.lower()) + r"(?![\w-])"
@@ -772,7 +773,7 @@ def guard_gaps(text, known):
         if not GAP.search(s) or "⚠" in s:
             continue
         low = s.lower()
-        # "non-SLC7A11 pathways" w odpowiedzi o SLC7A11 to nie luka - SLC7A11 jest omowiony z cytatami
+        # "non-SLC7A11 pathways" in an answer about SLC7A11 is not a gap - SLC7A11 is discussed with citations
         hit = [k for k in known if len(k) >= 4 and re.search(pat(k), low)
                and not re.search(pat(k), cited)]
         if hit:
@@ -792,8 +793,8 @@ def _gene_family(tok):
 
 
 def check_gene_citations(text, docs):
-    """Straznik bez modelu: zdanie wymienia gen X, a cytowana praca X nie zna, za to zna jego
-    'rodzenstwo' (OTUD1 vs OTUB1, SLC1A1 vs SLC7A11) - cytat jest prawie na pewno pomylony."""
+    """Model-free guard: a sentence names gene X, the cited paper does not mention X but does mention
+    a 'sibling' (OTUD1 vs OTUB1, SLC1A1 vs SLC7A11) - the citation is almost certainly wrong."""
     parts = re.split(r"(?<=[.!?])(\s+)", text)
     flagged = 0
     for i, s in enumerate(parts):
@@ -820,7 +821,7 @@ def check_gene_citations(text, docs):
 
 
 def group_by_document(ps):
-    """Fragmenty tej samej pracy pod jednym numerem - inaczej jedna praca wyglada jak dwie."""
+    """Passages from the same paper under one number - otherwise one paper looks like two."""
     docs, where = [], {}
     for p in ps:
         k = _nurl(p.get("url")) or _compact(p["title"])[:60] or p.get("file", "")
@@ -899,20 +900,44 @@ META_TAIL = re.compile(r",\s*(?:though|but|although|whereas)\b[^.;]*\b(?:passage
 
 
 def _strip_meta(claim):
-    """Zdejmuje z twierdzenia warstwe meta ('the graph suggests that...', '...though not detailed
-    in the provided passages') - weryfikator ocenia tresc naukowa, nie opis grafu czy fragmentow."""
+    """Strips the meta layer from a claim ('the graph suggests that...', '...though not detailed
+    in the provided passages') - the verifier judges scientific content, not descriptions of the graph or passages."""
     c = META_LEAD.sub("", claim.strip())
     return META_TAIL.sub("", c).strip(" ,;")
 
 
+UNVERIFIED_NOTE = " (unverified)"
+UNVERIFIED_FOOTER = ("(unverified) = the verifier gave no verdict for this sentence "
+                     "— it has NOT been checked against its source.")
+
+
+def verdict_class(verdict):
+    """ok | flag | unchecked. An unknown or missing verdict is NOT a confirmation."""
+    v = str(verdict or "").lower().strip()
+    if v.startswith(("yes", "supported", "true")):
+        return "ok"
+    if v.startswith(("no", "partial", "unsupported", "false", "contradict", "insufficient")):
+        return "flag"
+    return "unchecked"
+
+
+def _mark(sentence, note):
+    s = sentence.rstrip()
+    m = re.search(r"[.!?]$", s)
+    return (s[:m.start()] + note + s[m.start():]) if m else s + note
+
+
 def verify_sentences(text, docs, log, max_items=12):
-    """Kazde zdanie z cytatem porownane ze WSZYSTKIMI cytowanymi fragmentami (kazdy podany raz);
-    niepotwierdzone dostaja ⚠ z nazwa brakujacego szczegolu, zeby alarm dalo sie sprawdzic
-    w sekunde. Zwraca (tekst, liczba oznaczen, raport)."""
+    """Every cited sentence is compared with ALL its cited passages (each given once);
+    unsupported ones get ⚠ with the name of the missing detail, so the alarm can be checked
+    in a second. A sentence without a verdict (truncated JSON, unknown verdict, over the limit) gets
+    '(unverified)' - it never passes as supported. Returns (text, number of ⚠, report);
+    in the report the verdict 'unchecked' = not checked."""
     parts = re.split(r"(?<=[.!?])(\s+)", text)
-    sents = [i for i, s in enumerate(parts)
-             if re.search(r"\[\d+\]", s) and "graph only" not in s.lower()
-             and len(_strip_meta(re.sub(r"\[\d+\]", "", s))) >= 25][:max_items]
+    cand = [i for i, s in enumerate(parts)
+            if re.search(r"\[\d+\]", s) and "graph only" not in s.lower()
+            and len(_strip_meta(re.sub(r"\[\d+\]", "", s))) >= 25]
+    sents, over = cand[:max_items], cand[max_items:]
     if not sents:
         return text, 0, []
     claims, used = [], []
@@ -922,40 +947,53 @@ def verify_sentences(text, docs, log, max_items=12):
         used += [m for m in nums if m not in used]
         claim = _strip_meta(re.sub(r"\[\d+\]", "", parts[i]))
         claims.append(f"S{k} (cites {', '.join(f'[{m}]' for m in nums)}): {claim}")
-    # tytul tez jest dowodem - model piszacy odpowiedz go widzial, weryfikator musi tez
+    # the title is evidence too - the answering model saw it, so the verifier must as well
     passages = "\n\n".join(
         f"[{m}] {docs[m - 1]['title'][:160]}"
         + (f" ({docs[m - 1]['year']})" if docs[m - 1].get("year") else "")
         + f"\n{_body(docs[m - 1])}" for m in sorted(used))
     global _VRAW
+    _VRAW = ""
     try:
         _VRAW = _llm(VERIFY.format(passages=passages, claims="\n".join(claims)), json_mode=True,
                      num_predict=120 + 60 * len(sents), timeout=180, temperature=0.0)
+        res = _parse_verdicts(_VRAW)
+        why = "" if res else "no readable verdicts"
     except Exception as e:
-        log(f"  (verification skipped: {type(e).__name__})")
-        return text, 0, []
-    res = _parse_verdicts(_VRAW)
+        res, why = {}, type(e).__name__
     if not res:
-        log("  (verification skipped: no readable verdicts)")
-        return text, 0, []
-    flagged, report = 0, []
+        log(f"  (verification NOT performed: {why})")
+        report = [{"claim": parts[i].strip(), "verdict": "unchecked", "missing": ""} for i in cand]
+        return (text + f"\n\n⚠ Sentence verification was NOT performed ({why}) — none of the "
+                "cited sentences has been checked against its source."), 0, report
+    res = {str(k).strip().upper(): v for k, v in res.items()}
+    flagged, unchecked, report = 0, 0, []
     for k, i in enumerate(sents, 1):
         v = res.get(f"S{k}", {})
         v = v if isinstance(v, dict) else {"verdict": str(v)}
-        verdict = str(v.get("verdict", "yes")).lower().strip()
+        verdict = str(v.get("verdict", "") or "").lower().strip()
         missing = " ".join(str(v.get("missing", "") or "").split())[:80]
-        report.append({"claim": parts[i].strip(), "verdict": verdict, "missing": missing})
-        if verdict.startswith(("no", "partial")):
-            s = parts[i].rstrip()
-            note = f" ⚠ (not in source: {missing})" if missing else " ⚠"
-            m = re.search(r"[.!?]$", s)
-            parts[i] = (s[:m.start()] + note + s[m.start():]) if m else s + note
+        cls = verdict_class(verdict)
+        report.append({"claim": parts[i].strip(), "verdict": verdict if cls != "unchecked" else "unchecked",
+                       "missing": missing})
+        if cls == "flag":
+            parts[i] = _mark(parts[i], f" ⚠ (not in source: {missing})" if missing else " ⚠")
             flagged += 1
+        elif cls == "unchecked":
+            parts[i] = _mark(parts[i], UNVERIFIED_NOTE)
+            unchecked += 1
+    for i in over:
+        report.append({"claim": parts[i].strip(), "verdict": "unchecked", "missing": ""})
+        parts[i] = _mark(parts[i], UNVERIFIED_NOTE)
+        unchecked += 1
     out = "".join(parts)
     if flagged:
         out += ("\n\n⚠ = the cited passage does not fully support this sentence "
                 "— check the source before relying on it.")
-    log(f"Verification: {flagged} of {len(sents)} cited sentences not fully supported")
+    if unchecked:
+        out += "\n\n" + UNVERIFIED_FOOTER
+    log(f"Verification: {flagged} of {len(sents)} cited sentences not fully supported"
+        + (f", {unchecked} left unverified" if unchecked else ""))
     return out, flagged, report
 
 
@@ -963,7 +1001,7 @@ _VRAW = ""
 
 
 def _parse_verdicts(raw):
-    """JSON werdyktow; gdy model urwal odpowiedz w polowie, odzyskujemy kompletne wpisy."""
+    """Verdict JSON; when the model cut the reply off halfway, the complete entries are recovered."""
     try:
         res = json.loads(raw)
         if isinstance(res, dict):
@@ -980,7 +1018,7 @@ def _parse_verdicts(raw):
 
 
 def _save_case(question, answer_raw, docs, report, prompt=""):
-    """Ostatnia odpowiedz z fragmentami i werdyktami - do kontrolowanej oceny weryfikatora."""
+    """The last answer with its passages and verdicts - for controlled evaluation of the verifier."""
     try:
         CASE.parent.mkdir(parents=True, exist_ok=True)
         CASE.write_text(json.dumps(
@@ -1007,7 +1045,7 @@ METRICS = Path.home() / "labai" / "data" / "kag_metrics.jsonl"
 
 
 def _log_metrics(row):
-    """Jeden wiersz pomiarow na odpowiedz - trendy jakosci w czasie (labai-metrics)."""
+    """One metrics row per answer - quality trends over time (labai-metrics)."""
     try:
         METRICS.parent.mkdir(parents=True, exist_ok=True)
         with METRICS.open("a", encoding="utf-8") as f:
@@ -1029,7 +1067,7 @@ def answer(question, log=print):
         for x in ids) or "none"))
     qstems = (_stems(question) - GENERIC_STEMS
               - {s for x in ids for s in _stems(N[x]["name"])})
-    # slowo po "which" to szukana klasa ("which deubiquitinases ...") - wazy trzy razy wiecej
+    # the word after "which" is the class asked about ("which deubiquitinases ...") - weighs three times more
     head = re.match(r"\s*(?:which|what)\s+(?:kinds?\s+of\s+|types?\s+of\s+)?([A-Za-z0-9-]+)",
                     question, re.I)
     qstems = {s: (3.0 if head and s in _stems(head.group(1)) else 1.0) for s in qstems}
@@ -1067,7 +1105,7 @@ def answer(question, log=print):
     bridge = list(dict.fromkeys(bridge))[:8]
     graph_queries = [question]
     if len(bridge) >= 2:
-        queries.append(" ".join(bridge))         # fragmenty o ogniwach posrednich
+        queries.append(" ".join(bridge))         # passages about intermediate links
         graph_queries.append(" ".join(bridge))
     enum = bool(re.match(r"\s*(which|what are|what kinds|list|name)\b", question, re.I))
     passages = gather_passages(queries, prov, urls, log, graph_queries,
@@ -1124,15 +1162,17 @@ def answer(question, log=print):
         if "⚠ =" not in text:
             text += ("\n\n⚠ = the cited passage does not fully support this sentence "
                      "— check the source before relying on it.")
-    cited = sorted({int(x) for x in re.findall(r"\[(\d+)\]", text)})
+    cited = sorted({int(x) for x in re.findall(r"\[(\d+)\]", text)} & set(range(1, len(docs) + 1)))
     sources = [fmt_source(i, docs[i - 1]) for i in cited]
     trace["seconds"] = round(time.time() - t0)
     _log_metrics({
         "ts": time.strftime("%Y-%m-%dT%H:%M"), "q": question[:200], "type": plan["type"],
         "entities": len(N), "linked_entities": len(ids), "paths": len(paths), "shared": len(shared),
         "graph_docs": len(prov), "passages": len(passages), "papers": len(docs), "graph_linked": linked,
-        "anchors": len(anch), "cited_checked": len(vrep),
-        "flag_verifier": sum(1 for r in vrep if str(r.get("verdict", "")).startswith(("no", "partial"))),
+        "anchors": len(anch),
+        "cited_checked": sum(1 for r in vrep if r.get("verdict") != "unchecked"),
+        "cited_unchecked": sum(1 for r in vrep if r.get("verdict") == "unchecked"),
+        "flag_verifier": sum(1 for r in vrep if verdict_class(r.get("verdict")) == "flag"),
         "flag_gene": gflag, "flag_gap": text.count("the knowledge graph does contain:"),
         "sources_cited": len(cited), "seconds": trace["seconds"]})
     log(f"Done in {trace['seconds']} s.")

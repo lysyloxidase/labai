@@ -1,7 +1,7 @@
-"""Triangulation: ile niezaleznych zrodel popiera kazde twierdzenie w raporcie.
+"""Triangulation: how many independent sources support each claim in the report.
 
-Nie korzysta of rozumowania modelu - porownuje embeddingi zdan of ustaleniami wszystkich
-zrodel i liczy, w ilu pracach pojawia sie zblizone ustalenie.
+Does not rely on model reasoning - compares sentence embeddings with the findings of all
+sources and counts in how many papers a similar finding appears.
 """
 import re
 
@@ -11,16 +11,16 @@ import ollama
 OLLAMA = "http://localhost:11434"
 EMBED = "qwen3-embedding:0.6b"
 CITE = re.compile(r"\[(\d+)\]")
-PROG = 0.78          # prog podobienstwa uznawany za "to samo ustalenie"
-BLOK = 480           # dlugosc fragmentu ustalen branego do porownania
+THRESHOLD = 0.78     # similarity threshold treated as "the same finding"
+CHUNK_LEN = 480      # length of the findings fragment used for comparison
 
 
 def _embed(texts, log=print, batch=16):
-    """Wektory znormalizowane; przy bledzie zwraca None."""
+    """Normalised vectors; returns None on error."""
     c = ollama.Client(host=OLLAMA)
     out = []
     for i in range(0, len(texts), batch):
-        chunk = [t[:BLOK] for t in texts[i:i + batch]]
+        chunk = [t[:CHUNK_LEN] for t in texts[i:i + batch]]
         try:
             r = c.embed(model=EMBED, input=chunk)
             out.extend(r["embeddings"])
@@ -32,7 +32,7 @@ def _embed(texts, log=print, batch=16):
 
 
 def _facts(items):
-    """Ustalenia rozbite na single punkty, of numerem zrodla."""
+    """Findings split into single points, each with its source number."""
     facts, owner = [], []
     for i, (d, ex, _) in enumerate(items, 1):
         for line in re.split(r"\n+|(?<=[.;])\s{2,}", ex or ""):
@@ -49,14 +49,14 @@ def _sentences(body):
         s = part.strip()
         if not s or s.startswith("#"):
             continue
-        for zd in re.split(r"(?<=\]\.)\s+", s):
-            if len(zd.strip()) > 50 and CITE.search(zd):
-                out.append(zd.strip())
+        for sent in re.split(r"(?<=\]\.)\s+", s):
+            if len(sent.strip()) > 50 and CITE.search(sent):
+                out.append(sent.strip())
     return out
 
 
 def annotate(body, items, log=print, min_multi=5):
-    """Dopisuje do zdan znacznik poparcia. Zwraca (tekst, statystyki)."""
+    """Appends a support marker to each sentence. Returns (text, stats)."""
     facts, owner = _facts(items)
     sents = _sentences(body)
     if len(facts) < 20 or not sents or len(items) < 100:
@@ -71,21 +71,21 @@ def annotate(body, items, log=print, min_multi=5):
         return body, {}
 
     sim = E_s @ E_f.T
-    out, stats = body, {"wiele": 0, "kilka": 0, "single": 0}
-    for k, zd in enumerate(sents):
-        cited = {int(x) for x in CITE.findall(zd)}
-        hits = {owner[j] for j in np.where(sim[k] >= PROG)[0]}
-        others = hits - cited                      # zrodla inne niz cytowane
+    out, stats = body, {"many": 0, "several": 0, "single": 0}
+    for k, sent in enumerate(sents):
+        cited = {int(x) for x in CITE.findall(sent)}
+        hits = {owner[j] for j in np.where(sim[k] >= THRESHOLD)[0]}
+        others = hits - cited                      # sources other than the cited ones
         n = len(others) + len(cited)
         if len(others) >= min_multi:
-            tag, key = f" ⟨{n} sources⟩", "wiele"
+            tag, key = f" ⟨{n} sources⟩", "many"
         elif len(others) >= 1:
-            tag, key = f" ⟨{n} sources⟩", "kilka"
+            tag, key = f" ⟨{n} sources⟩", "several"
         else:
             tag, key = " ⟨single source⟩", "single"
         stats[key] += 1
-        out = out.replace(zd, zd.rstrip() + tag, 1)
+        out = out.replace(sent, sent.rstrip() + tag, 1)
 
-    log(f"  broadly confirmed: {stats['wiele']}, partial: {stats['kilka']}, "
+    log(f"  broadly confirmed: {stats['many']}, partial: {stats['several']}, "
         f"single: {stats['single']}")
     return out, stats

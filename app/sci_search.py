@@ -1,4 +1,4 @@
-"""Darmowe zrodla literatury (bez kluczy API): Europe PMC, Semantic Scholar, Crossref, arXiv."""
+"""Free literature sources (no API keys): Europe PMC, Semantic Scholar, Crossref, arXiv, PubMed."""
 import os
 import re
 import tempfile
@@ -11,29 +11,29 @@ import feedparser
 import pymupdf4llm
 import requests
 
-UA = {"User-Agent": "LabAI/0.2 (lokalny asystent naukowy)"}
+UA = {"User-Agent": "LabAI/0.2 (local research assistant)"}
 EPMC = "https://www.ebi.ac.uk/europepmc/webservices/rest"
 S2 = "https://api.semanticscholar.org/graph/v1"
 S2_FIELDS = "title,abstract,year,venue,authors,externalIds,citationCount,isOpenAccess,openAccessPdf,url"
-S2_KEY = os.environ.get("S2_API_KEY", "")
+S2_KEY = os.environ.get("S2_API_KEY", "")  # optional free Semantic Scholar key
 _S2_GATE = {"t": 0.0}
 _S2_LOCK = __import__("threading").Lock()
 
 
 def s2_wait(min_gap=1.4):
-    """Globalna bramka: zadne dwa zapytania do S2 nie wyjda szybciej niz min_gap."""
+    """Global gate: no two S2 requests go out less than min_gap seconds apart."""
     with _S2_LOCK:
         d = _S2_GATE["t"] + min_gap - time.time()
         if d > 0:
             time.sleep(d)
-        _S2_GATE["t"] = time.time()  # opcjonalny darmowy klucz Semantic Scholar
+        _S2_GATE["t"] = time.time()
 HOSTS = {"Europe PMC": "www.ebi.ac.uk", "Semantic Scholar": "api.semanticscholar.org",
          "Crossref": "api.crossref.org", "arXiv": "export.arxiv.org", "PubMed": "eutils.ncbi.nlm.nih.gov"}
-ERRORS = {}  # host -> ostatni powod niepowodzenia
+ERRORS = {}  # host -> last failure reason
 
 
 def _get(url, params=None, timeout=30, retries=3):
-    """GET z obsluga limitu 429 i zapisem powodu bledu. Zwraca Response (200) albo None."""
+    """GET with 429 rate-limit handling; records the failure reason. Returns a Response (200) or None."""
     host = url.split("/")[2]
     headers = dict(UA)
     if host == HOSTS["Semantic Scholar"] and S2_KEY:
@@ -42,7 +42,7 @@ def _get(url, params=None, timeout=30, retries=3):
         try:
             r = requests.get(url, headers=headers, params=params, timeout=timeout)
         except Exception as e:
-            ERRORS[host] = f"błąd sieci: {type(e).__name__}"
+            ERRORS[host] = f"network error: {type(e).__name__}"
             return None
         if r.status_code in (429, 500, 502, 503, 504) and attempt < retries:
             ra = r.headers.get("Retry-After")
@@ -63,7 +63,7 @@ def _get(url, params=None, timeout=30, retries=3):
 
 # ---------------- Europe PMC ----------------
 def epmc_search(query, page_size=15):
-    """PubMed/MEDLINE + PMC + preprinty (bioRxiv, medRxiv...)."""
+    """PubMed/MEDLINE + PMC + preprints (bioRxiv, medRxiv...)."""
     r = _get(f"{EPMC}/search", {"query": query, "format": "json", "pageSize": page_size,
                                 "resultType": "core"})
     time.sleep(0.3)
@@ -78,7 +78,7 @@ def epmc_search(query, page_size=15):
         journal = (x.get("journalTitle")
                    or x.get("journalInfo", {}).get("journal", {}).get("title", "") or "")
         if not journal:
-            journal = "preprint" if src == "PPR" else "b.d."
+            journal = "preprint" if src == "PPR" else "n/a"
         out.append({
             "id": f"epmc:{src}:{x.get('id')}", "source": "Europe PMC",
             "title": (x.get("title") or "").strip(),
@@ -95,7 +95,7 @@ def epmc_search(query, page_size=15):
 
 
 def epmc_related(d, limit=20):
-    """Kula sniezna z Europe PMC: bibliografia + prace cytujace (tylko rekordy epmc:SRC:ID)."""
+    """Europe PMC snowball: references + citing papers (only epmc:SRC:ID records)."""
     if not d["id"].startswith("epmc:"):
         return []
     _, src, pid = d["id"].split(":", 2)
@@ -116,7 +116,7 @@ def epmc_related(d, limit=20):
 
 
 def epmc_fulltext(pmcid):
-    """Pelny tekst artykulu Open Access (JATS XML) -> czysty tekst z naglowkami sekcji."""
+    """Full text of an Open Access article (JATS XML) -> plain text with section headings."""
     r = _get(f"{EPMC}/{pmcid}/fullTextXML", timeout=60)
     if r is None or not r.content:
         return ""
@@ -148,7 +148,7 @@ def _s2_doc(x):
         "id": f"s2:{x.get('paperId')}", "source": "Semantic Scholar",
         "title": (x.get("title") or "").strip(),
         "authors": ", ".join((a or {}).get("name", "") for a in (x.get("authors") or []))[:200],
-        "year": str(x.get("year") or ""), "journal": x.get("venue") or "b.d.",
+        "year": str(x.get("year") or ""), "journal": x.get("venue") or "n/a",
         "doi": doi, "pmid": None, "pmcid": None,
         "abstract": x.get("abstract", ""),
         "cited": int(x.get("citationCount") or 0),
@@ -159,7 +159,7 @@ def _s2_doc(x):
 
 
 def s2_search(query, limit=15):
-    """Semantic Scholar: 200+ mln prac, wszystkie dziedziny."""
+    """Semantic Scholar: 200M+ papers, all fields."""
     s2_wait()
     r = _get(f"{S2}/paper/search", {"query": query, "limit": limit, "fields": S2_FIELDS})
     if r is None:
@@ -180,7 +180,7 @@ def s2_ident(d):
 
 
 def s2_related(d, limit=20):
-    """Kula sniezna z Semantic Scholar: bibliografia + prace cytujace."""
+    """Semantic Scholar snowball: references + citing papers."""
     ident = s2_ident(d)
     if not ident:
         return []
@@ -199,7 +199,7 @@ def s2_related(d, limit=20):
 
 # ---------------- Crossref ----------------
 def crossref_search(query, rows=15):
-    """Crossref (rejestr DOI); tylko rekordy z abstraktem."""
+    """Crossref (DOI registry); only records with an abstract."""
     r = _get("https://api.crossref.org/works", {
         "query": query, "rows": rows, "filter": "has-abstract:true",
         "select": "DOI,title,author,issued,container-title,abstract,is-referenced-by-count,URL"})
@@ -219,7 +219,7 @@ def crossref_search(query, rows=15):
             "id": f"crossref:{doi}", "source": "Crossref",
             "title": " ".join((x.get("title") or [""])[0].split()),
             "authors": authors, "year": str(parts[0][0] or ""),
-            "journal": (x.get("container-title") or ["b.d."])[0],
+            "journal": (x.get("container-title") or ["n/a"])[0],
             "doi": doi, "pmid": None, "pmcid": None, "abstract": abstract,
             "cited": int(x.get("is-referenced-by-count") or 0),
             "oa": False, "url": f"https://doi.org/{doi}", "pdf": None,
@@ -229,7 +229,7 @@ def crossref_search(query, rows=15):
 
 # ---------------- arXiv ----------------
 def arxiv_search(query, max_results=6):
-    """arXiv (fizyka, matematyka, q-bio, CS). Grzecznie: 3 s przerwy."""
+    """arXiv (physics, mathematics, q-bio, CS). Politely: a 3 s pause."""
     words = [w for w in query.replace('"', "").split() if len(w) > 2][:6]
     if not words:
         return []
@@ -256,7 +256,7 @@ def arxiv_search(query, max_results=6):
 
 
 def pdf_text(url, max_chars=60000, max_sec=60, max_mb=40):
-    """Pobiera PDF strumieniowo, z twardym limitem czasu i rozmiaru."""
+    """Streams a PDF download with a hard time and size limit."""
     start = time.time()
     tmp = None
     try:
@@ -287,7 +287,7 @@ _PM_GATE = {"t": 0.0}
 
 
 def pm_wait(min_gap=0.4):
-    """NCBI bez klucza: max 3 zapytania/s. Trzymamy sie 2,5/s z zapasem."""
+    """NCBI without a key: max 3 requests/s. We stay at 2.5/s for a margin."""
     with _PM_LOCK:
         d = _PM_GATE["t"] + min_gap - time.time()
         if d > 0:
@@ -296,7 +296,7 @@ def pm_wait(min_gap=0.4):
 
 
 def _pm_doc(art):
-    """Jeden rekord PubmedArticle (XML) -> slownik w formacie LabAI."""
+    """One PubmedArticle record (XML) -> dict in the LabAI format."""
     mc = art.find(".//MedlineCitation")
     if mc is None:
         return None
@@ -321,8 +321,8 @@ def _pm_doc(art):
             authors.append(f"{ln} {ini}" if ini else ln)
     year = (a.findtext(".//PubDate/Year")
             or (a.findtext(".//PubDate/MedlineDate") or "")[:4] or "")
-    # UWAGA: art.iter("ArticleId") lapie tez identyfikatory z listy cytowan.
-    # Bierzemy wylacznie wlasciwa liste identyfikatorow artykulu.
+    # NOTE: art.iter("ArticleId") also picks up identifiers from the reference list.
+    # We take only the article's own identifier list.
     doi, pmcid = "", None
     idlist = art.find("PubmedData/ArticleIdList")
     for aid in (list(idlist) if idlist is not None else []):
@@ -340,7 +340,7 @@ def _pm_doc(art):
     return {
         "id": f"pmid:{pmid}", "source": "PubMed",
         "title": title,
-        "authors": ", ".join(authors[:3]) + (" i in." if len(authors) > 3 else ""),
+        "authors": ", ".join(authors[:3]) + (" et al." if len(authors) > 3 else ""),
         "year": year, "journal": a.findtext(".//Journal/Title") or "",
         "doi": doi, "pmid": pmid, "pmcid": pmcid,
         "abstract": abstract, "cited": 0,
@@ -350,7 +350,7 @@ def _pm_doc(art):
 
 
 def pubmed_search(query, page_size=15):
-    """PubMed przez E-utilities: esearch -> efetch. Bez klucza API."""
+    """PubMed via E-utilities: esearch -> efetch. No API key."""
     pm_wait()
     r = _get(f"{EUTILS}/esearch.fcgi",
              {"db": "pubmed", "term": query, "retmax": page_size,

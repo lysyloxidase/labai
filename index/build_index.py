@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Markdown -> fragmenty -> wektory (bge-m3 przez Ollame) + BM25 -> Qdrant."""
+"""Markdown -> chunks -> vectors (qwen3-embedding via Ollama) + BM25 -> Qdrant."""
 from pathlib import Path
 from qdrant_client import QdrantClient
 from llama_index.core import Document, Settings, StorageContext, VectorStoreIndex
@@ -15,7 +15,7 @@ Settings.node_parser = SentenceSplitter(chunk_size=800, chunk_overlap=120)
 
 client = QdrantClient(host="localhost", port=6333)
 
-# Kolekcje tworzy sama biblioteka - z wlasciwymi nazwami wektorow dla hybrydy
+# The library creates the collection itself, with the right vector names for hybrid search
 vector_store = QdrantVectorStore(
     client=client, collection_name=COLLECTION,
     enable_hybrid=True, fastembed_sparse_model="Qdrant/bm25",
@@ -26,9 +26,9 @@ docs = [
     Document(text=md.read_text(encoding="utf-8"), metadata={"file_name": md.name})
     for md in sorted(PARSED.glob("*.md"))
 ]
-print(f"Wczytano {len(docs)} dokumentow, licze embeddingi...")
+print(f"Loaded {len(docs)} documents, computing embeddings...")
 
 index = VectorStoreIndex.from_documents(docs, storage_context=storage, show_progress=True)
 
 info = client.get_collection(COLLECTION)
-print(f"Gotowe. W Qdrant jest {info.points_count} fragmentow.")
+print(f"Done. Qdrant holds {info.points_count} chunks.")

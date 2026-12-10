@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""LabAI - polecenie kontrolne (harness): skladnia, testy deterministyczne, regresja na przypadkach.
-Uzycie:  python3 ~/labai/tools/check.py           szybko, bez modelu (po kazdej zmianie kodu)
-         python3 ~/labai/tools/check.py --cases   + regresja z modelem na zapisanych przypadkach"""
+"""LabAI - check command (harness): syntax, deterministic tests, regression on saved cases.
+Usage:  python3 ~/labai/tools/check.py           fast, no model (after every code change)
+        python3 ~/labai/tools/check.py --cases   + regression with the model on saved cases"""
 import ast
 import json
 import os
@@ -12,30 +12,79 @@ from pathlib import Path
 
 HOME = Path.home() / "labai"
 APP, CASES = HOME / "app", HOME / "data" / "cases"
-WIN = Path("/mnt/c/Users/<użytkownik>/labai/labai_win.py")
+WIN = Path("/mnt/c/Users/<użytkownik>/labai/labai_win.py")  # pl-ok: Windows user folder name on disk
 sys.path.insert(0, str(APP))
 OK, FAIL = [], []
 
 
 def check(name, cond, detail=""):
     (OK if cond else FAIL).append(name)
-    print(f"  {'OK  ' if cond else 'BŁĄD'} {name}" + (f"  — {detail[:160]}" if detail and not cond else ""))
+    print(f"  {'OK  ' if cond else 'FAIL'} {name}" + (f"  — {detail[:160]}" if detail and not cond else ""))
 
 
-print("== 1. Składnia ==")
+print("== 1. Syntax ==")
 for f in sorted(APP.glob("*.py")) + ([WIN] if WIN.exists() else []):
     try:
         ast.parse(f.read_text(encoding="utf-8"))
         check(f.name, True)
     except SyntaxError as e:
-        check(f.name, False, f"linia {e.lineno}: {e.msg}")
+        check(f.name, False, f"line {e.lineno}: {e.msg}")
 
-print("== 2. Testy deterministyczne (bez modelu) ==")
+print("== 1b. Local imports (will a clean clone start) ==")
+# ast.parse does not catch an import of a module missing from the repository (that happened with
+# code_mode.py: the service only worked on this machine). What counts is the state after `git add -A`:
+# tracked files + new files that are not ignored.
+try:
+    import subprocess
+    _repo = set(subprocess.run(["git", "-C", str(HOME), "ls-files", "--cached", "--others",
+                                "--exclude-standard", "app"], capture_output=True, text=True,
+                               check=True).stdout.split())
+except Exception as e:
+    _repo = None
+    print(f"  (git unavailable - skipped: {e!r})")
+if _repo is not None:
+    _local = {f.stem for f in APP.glob("*.py")}
+    for f in sorted(APP.glob("*.py")):
+        if f"app/{f.name}" not in _repo:
+            continue
+        bad = []
+        for node in ast.parse(f.read_text(encoding="utf-8")).body:      # module level, outside try
+            names = ([a.name.split(".")[0] for a in node.names] if isinstance(node, ast.Import) else
+                     [node.module.split(".")[0]] if isinstance(node, ast.ImportFrom) and not node.level
+                     and node.module else [])
+            bad += [n for n in names if n in _local and f"app/{n}.py" not in _repo]
+        if bad:
+            check(f"{f.name}: imports from the repository", False,
+                  f"{', '.join(bad)} not in repo - a clean clone will not start (add the file or wrap the import in try)")
+    check("local imports: all modules are in the repository", True)
+
+print("== 1c. Language (all code in English) ==")
+# tools/lang_check.py flags Polish in code; a line that must stay Polish carries `pl-ok` with a reason.
+try:
+    sys.path.insert(0, str(HOME / "tools"))
+    import lang_check
+    _lang_files = [f for f in lang_check.files([]) if f.exists()]
+    _bad_lang = 0
+    for f in _lang_files:
+        hits = lang_check.offending(f)
+        if hits:
+            _bad_lang += 1
+            check(f"language: {f.relative_to(HOME)}", False,
+                  f"{len(hits)} line(s) not in English, first: {hits[0][0]}: {hits[0][1]}")
+    if not _bad_lang:
+        check(f"language: all {len(_lang_files)} code files in English", True)
+except Exception as e:
+    check("language: check could not run", False, repr(e))
+finally:
+    if sys.path and sys.path[0] == str(HOME / "tools"):
+        sys.path.pop(0)
+
+print("== 2. Deterministic tests (no model) ==")
 try:
     import kag
 except Exception as e:
     check("import kag", False, repr(e))
-    print(f"\nWynik: {len(OK)} OK, {len(FAIL)} błędów")
+    print(f"\nResult: {len(OK)} OK, {len(FAIL)} failed")
     sys.exit(1)
 
 
@@ -44,21 +93,21 @@ def t_signs():
                                 ("negatively regulates", 1, -1), ("upregulates", -1, 1),
                                 ("protects against", 1, -1), ("produces", 1, 1), ("binds", None, None)]:
         got = kag.fix_sign(phrase, model)
-        check(f"znak: '{phrase}' (model {model}) -> {want}", got == want, f"jest {got}")
+        check(f"sign: '{phrase}' (model {model}) -> {want}", got == want, f"got {got}")
 
 
 def t_verdicts():
     r = kag._parse_verdicts('{"S1": {"verdict": "partial", "missing": "x"}, "S2": {"verdict": "yes"}, "S3": {"verd')
-    check("weryfikator: z urwanego JSON-u odzyskane S1 i S2", set(r) == {"S1", "S2"}, str(r))
+    check("verifier: S1 and S2 recovered from truncated JSON", set(r) == {"S1", "S2"}, str(r))
 
 
 def t_gaps():
     g = kag.guard_gaps("PARPi represses SLC7A11 [1]. The library does not address how lactate contributes.",
                        ["lactate", "SLC7A11"])
-    check("strażnik luk: zdanie o mleczanie oznaczone", "does contain: lactate" in g, g)
+    check("gap guard: sentence about lactate flagged", "does contain: lactate" in g, g)
     g = kag.guard_gaps("PARPi represses SLC7A11 [1]. The library does not address non-SLC7A11 pathways.",
                        ["lactate", "SLC7A11"])
-    check("strażnik luk: 'non-SLC7A11' bez oznaczenia", "⚠" not in g, g)
+    check("gap guard: 'non-SLC7A11' not flagged", "⚠" not in g, g)
 
 
 def t_citations():
@@ -68,9 +117,9 @@ def t_citations():
             D("HIF-1α drives resistance to ferroptosis by activating SLC1A1", "HIF-1α induces SLC1A1.")]
     out, n = kag.check_gene_citations("OTUD1-mediated deubiquitination prevents death [2]. "
                                       "OTUD1 stabilizes SLC7A11 [1]. HIF-1α activates SLC7A11 [3].", docs)
-    check("strażnik cytatów: OTUD1 przypisane pracy o OTUB1", "not OTUD1" in out, out)
-    check("strażnik cytatów: SLC7A11 przypisane pracy o SLC1A1", "not SLC7A11" in out, out)
-    check("strażnik cytatów: poprawny cytat bez oznaczenia", n == 2, f"oznaczeń: {n}")
+    check("citation guard: OTUD1 attributed to an OTUB1 paper", "not OTUD1" in out, out)
+    check("citation guard: SLC7A11 attributed to an SLC1A1 paper", "not SLC7A11" in out, out)
+    check("citation guard: correct citation not flagged", n == 2, f"flags: {n}")
 
 
 def t_extract():
@@ -90,8 +139,8 @@ def t_extract():
     env = {k: os.environ.pop(k) for k in ("LABAI_GRAPH_MODEL", "LABAI_GRAPH_THINK") if k in os.environ}
     try:
         rels = {(a, b): rel for a, rel, b in graph.extract("A treats B. B shapes A.", "test")[1]}
-        check("ekstrakcja: 'treats' zapisane z minusem", rels.get(("A", "B"), "").endswith("(−)"), str(rels))
-        check("ekstrakcja: 'shapes' zapisane bez znaku", "(" not in rels.get(("B", "A"), "("), str(rels))
+        check("extraction: 'treats' saved with minus", rels.get(("A", "B"), "").endswith("(−)"), str(rels))
+        check("extraction: 'shapes' saved without sign", "(" not in rels.get(("B", "A"), "("), str(rels))
     finally:
         graph.ollama.Client = orig
         os.environ.update(env)
@@ -114,9 +163,9 @@ def t_queue():
 
         q.run_all(fake_research, lambda: None, after=lambda: calls.append(1))
         st = {x["topic"]: x["status"] for x in qd["items"]}
-        check("kolejka: chwilowy brak Ollamy -> ponowienie i sukces", st.get("B") == "done", str(st))
-        check("kolejka: trwały brak Ollamy -> błąd po ponowieniach", st.get("C") == "error", str(st))
-        check("kolejka: graf aktualizowany po każdym udanym temacie", len(calls) == 2, f"wywołań: {len(calls)}")
+        check("queue: Ollama briefly down -> retry and success", st.get("B") == "done", str(st))
+        check("queue: Ollama down for good -> error after retries", st.get("C") == "error", str(st))
+        check("queue: graph updated after every successful topic", len(calls) == 2, f"calls: {len(calls)}")
     finally:
         q._read, q._write, q._log, time.sleep = saved
 
@@ -124,10 +173,10 @@ def t_queue():
 def t_meta():
     c = kag._strip_meta("The graph also suggests that lactate contributes to ferroptosis resistance, "
                         "though direct links are not detailed in the provided passages")
-    check("weryfikator: zdanie o grafie sprawdzane bez warstwy meta",
+    check("verifier: graph sentence checked without the meta layer",
           c == "lactate contributes to ferroptosis resistance", c)
     c = kag._strip_meta("HIF-1α drives ferroptosis resistance by activating SLC7A11")
-    check("weryfikator: zwykłe zdanie bez zmian", c == "HIF-1α drives ferroptosis resistance by activating SLC7A11", c)
+    check("verifier: plain sentence unchanged", c == "HIF-1α drives ferroptosis resistance by activating SLC7A11", c)
 
 
 def t_metrics():
@@ -139,7 +188,7 @@ def t_metrics():
             kag._log_metrics({"q": "test", "seconds": 1})
             kag._log_metrics({"q": "test2", "seconds": 2})
             lines = kag.METRICS.read_text(encoding="utf-8").splitlines()
-            check("pomiary: każda odpowiedź dopisuje jeden wiersz", len(lines) == 2
+            check("metrics: every answer appends one line", len(lines) == 2
                   and json.loads(lines[1])["q"] == "test2", str(lines))
         finally:
             kag.METRICS = orig
@@ -159,7 +208,7 @@ def t_router():
             for topic, want in [("FSP1 DHODH ferroptosis", "kag"), ("senescence chemotherapy", "research"),
                                 ("osteoarthritis", "research")]:
                 r = router.decide(topic, embed=emb, folder=p, today=dt.date(2026, 11, 16), log=False)
-                check(f"przełącznik (atrapa): „{topic}” -> {want}", r["route"] == want, r["reason"])
+                check(f"router (stub): \"{topic}\" -> {want}", r["route"] == want, r["reason"])
     finally:
         router._CACHE.clear()
 
@@ -180,9 +229,9 @@ def t_review_ideas():
                 "tumor immunity via CD8+ T cells.\n", encoding="utf-8")
             rv.REPORTS = p
             disp = rv.disputes(min_pairs=2)
-            check("propozycje: powtarzający się spór zgrupowany", len(disp) == 1 and disp[0]["n_pairs"] == 2,
+            check("review ideas: recurring dispute grouped", len(disp) == 1 and disp[0]["n_pairs"] == 2,
                   str([(x["anchor"], x["n_pairs"]) for x in disp]))
-            check("propozycje: kotwicą sporu jest symbol, nie słowo ogólne",
+            check("review ideas: dispute anchor is a symbol, not a generic word",
                   disp and disp[0]["anchor"] == "SASP", str(disp[:1]))
             rv.COMM = p / "c.json"
             rv.COMM.write_text(_j.dumps([{"id": 1, "name": "A", "entities": ["SASP"]},
@@ -191,39 +240,173 @@ def t_review_ideas():
                  "g": {"name": "GPX4", "docs": [1]}, "h": {"name": "hub", "docs": list(range(50))}}
             g = {"nodes": N, "edges": {"x": {"s": 1, "g": 1}, "h": {k: 1 for k in N}}}
             br = rv.bridges(g, min_docs=2, max_degree=3)
-            check("propozycje: pomost łączy dwa obszary, hub odrzucony",
+            check("review ideas: bridge links two areas, hub rejected",
                   [b["entity"] for b in br] == ["NRF2"], str([b["entity"] for b in br]))
             sat = rv.saturation("x", [lambda q: [{"title": "A comprehensive review of x", "year": "2025"},
                                                  {"title": "Original research on x", "year": "2025"},
                                                  {"title": "An old review of x", "year": "2010"}]])
-            check("propozycje: nasycenie liczy tylko świeże przeglądy", len(sat) == 1, str(sat))
+            check("review ideas: saturation counts only recent reviews", len(sat) == 1, str(sat))
             rv.OUT = p / "out.jsonl"
-            bad = rv.propose(disp[0], None, [], [], lambda q: "nie jest json")
-            check("propozycje: zła odpowiedź modelu nie tworzy propozycji", bad is None, str(bad))
+            bad = rv.propose(disp[0], None, [], [], lambda q: "not json at all")
+            check("review ideas: bad model reply creates no proposal", bad is None, str(bad))
     finally:
         rv.REPORTS, rv.COMM, rv.OUT = orig
 
 
-for name, fn in [("propozycje przeglądów", t_review_ideas), ("przełącznik", t_router), ("pomiary", t_metrics), ("warstwa meta", t_meta), ("znaki relacji", t_signs), ("odzyskiwanie werdyktów", t_verdicts),
-                 ("strażnik luk", t_gaps),
-                 ("strażnik cytatów", t_citations), ("ekstrakcja grafu", t_extract), ("kolejka", t_queue)]:
+def t_verify_fail_closed():
+    docs = [{"title": "Olaparib and ferroptosis", "year": "2024",
+             "chunks": ["Olaparib induces ferroptosis in ovarian cancer cells."]}]
+    text = ("Olaparib induces ferroptosis in ovarian cancer cells [1]. "
+            "Olaparib also blocks GPX4 in every tumour type [1]. "
+            "Olaparib cures all ovarian cancers in humans [1].")
+    orig = kag._llm
+    try:
+        kag._llm = lambda *a, **k: ('{"S1": {"verdict": "yes"}, "S2": {"verdict": "no", "missing": "GPX4"},'
+                                    ' "S3": {"verd')
+        out, n, rep = kag.verify_sentences(text, docs, lambda m: None)
+        check("verifier: truncated S3 verdict -> (unverified), not 'yes'",
+              "humans [1] (unverified)." in out and rep[2]["verdict"] == "unchecked", out)
+        check("verifier: 'no' still gives ⚠", n == 1 and "type [1] ⚠ (not in source: GPX4)." in out, out)
+        kag._llm = lambda *a, **k: '{"s1": "unsupported", "S2": "maybe", "S3": {"verdict": "yes"}}'
+        out, n, rep = kag.verify_sentences(text, docs, lambda m: None)
+        check("verifier: 'unsupported' (lowercase key) -> ⚠", n == 1 and "cells [1] ⚠." in out, out)
+        check("verifier: unknown verdict -> (unverified)", "type [1] (unverified)." in out, out)
+
+        def boom(*a, **k):
+            raise TimeoutError("test")
+        kag._llm = boom
+        out, n, rep = kag.verify_sentences(text, docs, lambda m: None)
+        check("verifier: model error -> explicit note that verification did not run",
+              "NOT performed" in out and len(rep) == 3 and all(r["verdict"] == "unchecked" for r in rep), out)
+    finally:
+        kag._llm = orig
+
+
+def t_report_verify():
+    import verify as vm
+    orig = vm.check_one
+    class R:
+        def __init__(self, c):
+            self.message = type("M", (), {"content": c})()
+
+    class FakeOllama:
+        def __init__(self, host=None, **kw):
+            pass
+
+        def chat(self, **kw):
+            return R(reply[0])
+    reply = ['{"supported": "partial", "reason": "in vitro only"}']
+    o = vm.ollama.Client
+    vm.ollama.Client = FakeOllama
+    try:
+        r = vm.check_one("Claim long enough to be checked [1].", {1: ({"title": "t", "year": ""}, "x")})
+        check("report: verdict 'partial' -> ⚠ with reason", r == (False, "in vitro only"), str(r))
+        reply[0] = '{"pokrycie": "częściowo", "powod": "in vitro only"}'  # pl-ok: legacy reply keys/verdict
+        r = vm.check_one("Claim long enough to be checked [1].", {1: ({"title": "t", "year": ""}, "x")})
+        check("report: legacy reply keys and verdict still parsed -> ⚠ with reason",
+              r == (False, "in vitro only"), str(r))
+    finally:
+        vm.ollama.Client = o
+    seq = iter([(True, ""), (False, "different drug"), (None, "not checked: TimeoutError")])
+    vm.check_one = lambda s, src: next(seq)
+    md = ("# T\n\nOlaparib induces ferroptosis in ovarian cancer cells [1]. "
+          "Olaparib cures every ovarian cancer in all patients [1]. "
+          "Third sentence that the model could not check at all [1].\n")
+    try:
+        out, st = vm.verify(md, [({"title": "t", "year": ""}, "x", 3)], lambda m: None)
+        check("report: unchecked sentence marked and not counted as checked",
+              "at all [1] (unverified)" in out and st == {"checked": 2, "unsupported": 1, "unverified": 1},
+              f"{st} {out[-300:]}")
+        check("report: verification lists go into the report (before the bibliography)",
+              "## Claims requiring verification" in out and "## Claims NOT verified" in out, out[-300:])
+    finally:
+        vm.check_one = orig
+
+
+def t_calc():
+    import tools as tl
+    bad = tl.sympy_calc("__import__('os').getpid()")
+    check("calculator: Python code rejected", "error" in bad, str(bad))
+    orig, tl.CALC_TIMEOUT = tl.CALC_TIMEOUT, 6
+    try:
+        hang = tl.sympy_calc("9**Abs(9**9)")
+        check("calculator: expensive computation aborted, service does not hang", "aborted" in hang.get("error", ""),
+              str(hang))
+    finally:
+        tl.CALC_TIMEOUT = orig
+    ok = tl.sympy_calc("x**2-4=0")
+    check("calculator: equation still solved", ok.get("result") == ["-2", "2"], str(ok))
+    ok = tl.sympy_calc("(3^2+4^2)^0.5")
+    check("calculator: constant powers evaluated", ok.get("result_num", "").startswith("5.0"), str(ok))
+
+
+def t_queue_recover():
+    import queue_runner as q
+    qd = {"items": [{"topic": "A", "status": "running"}, {"topic": "B", "status": "done"}]}
+    saved = (q._read, q._write, q._log)
+    q._read, q._write, q._log = (lambda: qd), (lambda d: None), (lambda m: None)
+    try:
+        n = q.recover()
+        check("queue: topic interrupted by restart returns to 'waiting'",
+              n == 1 and [x["status"] for x in qd["items"]] == ["waiting", "done"], str(qd))
+    finally:
+        q._read, q._write, q._log = saved
+
+
+def t_atomic():
+    import contextlib
+    import io
+    import tempfile
+    import atomic
+    with tempfile.TemporaryDirectory() as d:
+        p = Path(d) / "s.json"
+        atomic.write_json(p, {"a": 1})
+        check("state: write and read", atomic.read_json(p, {}) == {"a": 1} and len(list(Path(d).iterdir())) == 1)
+        p.write_text("{brok", encoding="utf-8")
+        with contextlib.redirect_stdout(io.StringIO()):
+            r = atomic.read_json(p, {"items": []})
+        check("state: corrupt file moved aside, not overwritten",
+              r == {"items": []} and not p.exists() and len(list(Path(d).glob("s.json.corrupt-*"))) == 1)
+        q = Path(d) / "q.json"
+        q.write_bytes('{"items": [{"topic": "\u00e9'.encode("utf-8")[:-1])     # truncated UTF-8 character
+        with contextlib.redirect_stdout(io.StringIO()):
+            r = atomic.read_json(q, {"items": []})
+        check("state: file cut mid UTF-8 character also moved aside", r == {"items": []} and not q.exists())
+
+
+def t_merge_norm():
+    import graph_merge as gm
+    check("graph merge: Greek letters kept (IL-1α ≠ IL-1β)", gm.norm("IL-1α") != gm.norm("IL-1β"))
+    check("graph merge: K+, Δψm, Ψ are not noise", all(len(gm.norm(x)) >= 2 for x in ("K+", "Δψm", "Ψ")))
+    check("graph merge: 'Na K ATPase' keeps Na", gm.norm("Na K ATPase") == "na k atpase", gm.norm("Na K ATPase"))
+    check("graph merge: TNF-α = TNF-alpha, IL-1α ≠ IL-1β, TNF ≠ TNF-α",
+          not gm._distinguishing("TNF-α", "TNF-alpha") and gm._distinguishing("IL-1α", "IL-1β")
+          and gm._distinguishing("TNF", "TNF-α") and not gm._distinguishing("β-catenin", "beta-catenin"))
+
+
+for name, fn in [("verifier: missing verdict", t_verify_fail_closed), ("report verification", t_report_verify),
+                 ("calculator", t_calc), ("queue after restart", t_queue_recover), ("state saving", t_atomic),
+                 ("graph merge", t_merge_norm), ("review ideas", t_review_ideas), ("router", t_router),
+                 ("metrics", t_metrics), ("meta layer", t_meta), ("relation signs", t_signs),
+                 ("verdict recovery", t_verdicts), ("gap guard", t_gaps),
+                 ("citation guard", t_citations), ("graph extraction", t_extract), ("queue", t_queue)]:
     try:
         fn()
     except Exception as e:
-        check(f"{name}: test nie mógł się wykonać", False, repr(e))
+        check(f"{name}: test could not run", False, repr(e))
 
 if "--cases" in sys.argv:
-    print("== 3. Regresja na zapisanych przypadkach (z modelem) ==")
+    print("== 3. Regression on saved cases (with the model) ==")
     ef = CASES / "expect.json"
     exp = json.loads(ef.read_text(encoding="utf-8")) if ef.exists() else {}
     if not exp:
-        print("  (brak oczekiwań w data/cases/expect.json)")
+        print("  (no expectations in data/cases/expect.json)")
     for key, rules in exp.items():
         if key.startswith("_"):
             continue
         files = sorted(CASES.glob(f"*{key}*.json"))
         if not files:
-            check(f"{key}: plik przypadku", False, "nie znaleziono - zapisz go przez kagsave")
+            check(f"{key}: case file", False, "not found - save it with kagsave")
             continue
         c = json.loads(files[-1].read_text(encoding="utf-8"))
         t0 = time.time()
@@ -237,26 +420,26 @@ if "--cases" in sys.argv:
 
         for sub in rules.get("flag", []):
             found, f = look(sub)
-            check(f"{key}: ⚠ przy „{sub[:45]}…”", found and f, "brak zdania" if not found else "brak ⚠")
+            check(f"{key}: ⚠ on \"{sub[:45]}...\"", found and f, "sentence missing" if not found else "no ⚠")
         for sub in rules.get("no_flag", []):
             found, f = look(sub)
-            check(f"{key}: bez ⚠ przy „{sub[:45]}…”", found and not f, "brak zdania" if not found else "jest ⚠")
+            check(f"{key}: no ⚠ on \"{sub[:45]}...\"", found and not f, "sentence missing" if not found else "has ⚠")
         for sub in rules.get("todo_no_flag", []):
             found, f = look(sub)
-            print(f"  {'NAPRAWIONE' if found and not f else 'ZNANY     '} {key}: (znany problem) bez ⚠ przy „{sub[:45]}…”")
+            print(f"  {'FIXED' if found and not f else 'KNOWN'} {key}: (known problem) no ⚠ on \"{sub[:45]}...\"")
         for sub in rules.get("todo_flag", []):
             found, f = look(sub)
-            print(f"  {'NAPRAWIONE' if found and f else 'ZNANY     '} {key}: (znany problem) ⚠ przy „{sub[:45]}…”")
+            print(f"  {'FIXED' if found and f else 'KNOWN'} {key}: (known problem) ⚠ on \"{sub[:45]}...\"")
         print(f"       ({round(time.time() - t0)} s)")
     routes = exp.get("_router", {})
     if routes:
-        print("== 4. Przełącznik research/KAG (z modelem embeddingów) ==")
+        print("== 4. Research/KAG router (with the embedding model) ==")
         import router
         for want in ("kag", "research"):
             for topic in routes.get(want, []):
                 d = router.decide(topic, log=False)
-                check(f"przełącznik: „{topic[:45]}…” -> {want}", d["route"] == want,
-                      f"jest {d['route']} (podobieństwo {d.get('sim')})")
+                check(f"router: \"{topic[:45]}...\" -> {want}", d["route"] == want,
+                      f"got {d['route']} (similarity {d.get('sim')})")
 
-print(f"\nWynik: {len(OK)} OK, {len(FAIL)} błędów")
+print(f"\nResult: {len(OK)} OK, {len(FAIL)} failed")
 sys.exit(1 if FAIL else 0)

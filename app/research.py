@@ -1,7 +1,8 @@
-"""Pipeline researchu v2: zapytania -> 4 bazy -> czytanie -> kula sniezna -> luki -> raport (MD + PDF)."""
+"""Research pipeline v2: queries -> literature databases -> reading -> snowball -> gaps -> report (MD + PDF)."""
 import datetime
 import json
 import math
+import os
 import re
 import sys
 import time
@@ -25,29 +26,33 @@ import verify as verify_mod
 
 OLLAMA = "http://localhost:11434"
 EMBED = "qwen3-embedding:0.6b"
-CTX = 65536
+# 65536 does not fit on an RTX 3060 (cudaMalloc failed, see LABAI.md); matches the Modelfile
+CTX = int(os.environ.get("LABAI_CTX", "16384"))
 MODEL = "qwen35-rag"
 VAULT = Path.home() / "labai" / "vault" / "research"
 STORE = Path.home() / "labai" / "data" / "research"
 FONT_DIR = Path("/usr/share/fonts/truetype/dejavu")
 
-# poziom -> (minuty, zapytan, wynikow/zapytanie, prac do przeczytania, prac zrodlowych kuli)
+# level -> (minutes, queries, results per query, papers to read, snowball seed papers)
 LEVELS = {
     "quick":       (15,  5,  12,  24,  5),
     "thorough":    (45,  7,  40,  70,  8),
     "exhaustive": (240, 10, 100, 400, 12),
     "overnight":        (600, 12, 100, 1000, 15),
 }
+# old (Polish) level names - may still be in queue.json, API calls and user input
+LEVEL_ALIASES = {"szybko": "quick", "szybki": "quick", "dokladny": "thorough", "dokładny": "thorough",  # pl-ok: legacy level names
+                 "wyczerpujacy": "exhaustive", "wyczerpujący": "exhaustive", "nocny": "overnight"}  # pl-ok: legacy level names
 
 
 def where():
-    """Nazwa pliku i numer linii ostatniego bledu - do logu."""
+    """File name and line number of the last exception - for the log."""
     tb = traceback.extract_tb(sys.exc_info()[2])
     return f"{tb[-1].filename.split('/')[-1]}:{tb[-1].lineno}" if tb else "?"
 
 
 def llm(prompt, json_mode=False, num_predict=1500, timeout=None):
-    """timeout w sekundach: po przekroczeniu rzuca TimeoutError zamiast mielic bez konca."""
+    """timeout in seconds: when exceeded, raises TimeoutError instead of grinding on forever."""
     c = ollama.Client(host=OLLAMA, timeout=timeout) if timeout else ollama.Client(host=OLLAMA)
     r = c.chat(model=MODEL, messages=[{"role": "user", "content": prompt}], think=False,
                format="json" if json_mode else None,
@@ -56,9 +61,9 @@ def llm(prompt, json_mode=False, num_predict=1500, timeout=None):
 
 
 def make_queries(topic, log, n_queries=4):
-    prompt = (f"Temat badawczy: {topic}\n\n"
+    prompt = (f"Research topic: {topic}\n\n"
               f"Give {n_queries} short English search queries for a scientific literature database "
-              "(2-6 słów każde, bez cudzysłowów i operatorów) oraz tłumaczenie tematu na angielski. "
+              "(2-6 words each, no quotes or operators) and a translation of the topic into English. "
               'Reply with JSON only: {"topic_en": "...", "queries": ["...", "..."]}')
     queries, topic_en = [], topic
     try:
@@ -81,7 +86,7 @@ def score(d):
 
 
 def topic_words(topic_en):
-    """Slowa kluczowe tematu (bez szumu), do sprawdzania trafnosci tytulu."""
+    """Topic keywords (without noise words), used to check whether a title is on topic."""
     stop = {"the", "and", "for", "with", "from", "into", "their", "this", "that", "are",
             "new", "role", "study", "effect", "effects", "potential", "analysis", "review",
             "find", "discovery", "cell", "cells", "human", "using", "based"}
@@ -89,7 +94,7 @@ def topic_words(topic_en):
 
 
 def on_topic(d, words, minimum=1):
-    """Czy tytul/abstrakt pracy dotyczy tematu (a nie tylko metody)."""
+    """Whether the paper's title/abstract is about the topic (and not just the method)."""
     if not words:
         return True
     syn = {"intestinal": ("colorect", "colon", "bowel", "gut", "intestin"),
@@ -123,7 +128,7 @@ TRIALS_METH = re.compile(
 
 
 def is_junk(d):
-    """Rekordy, ktore nie sa publikacjami, oraz prace o metodologii badan."""
+    """Records that are not publications, and papers about trial methodology."""
     title = (d.get("title") or "").strip()
     if not title or len(title) < 15:
         return True
@@ -178,7 +183,7 @@ def collect(queries, per_query, log):
 
 
 def own_docs(topic, topic_en, index, log, k=8):
-    """Wlasne dokumenty uzytkownika pasujace do tematu (bez publikacji z researchu i raportow)."""
+    """The user's own documents matching the topic (excluding research papers and reports)."""
     found = {}
     for q in (topic, topic_en):
         try:
@@ -202,7 +207,7 @@ def own_docs(topic, topic_en, index, log, k=8):
             "id": f"own:{name}", "source": "my document",
             "title": meta.get("title") or Path(name).stem,
             "authors": meta.get("authors", ""), "year": str(meta.get("year") or ""),
-            "journal": meta.get("journal") or "b.d.", "doi": meta.get("doi", ""),
+            "journal": meta.get("journal") or "n/a", "doi": meta.get("doi", ""),
             "pmid": None, "pmcid": None, "abstract": "\n\n".join(chunks)[:20000],
             "cited": 0, "oa": True, "own": True,
             "url": f"https://doi.org/{meta['doi']}" if meta.get("doi") else "",
@@ -222,14 +227,14 @@ def meta_for_doc(md_name):
 
 
 def _with_timeout(fn, seconds, default=""):
-    """Uruchamia fn w watku i porzuca ja, gdy przekroczy limit (wiszace pobieranie)."""
+    """Runs fn in a thread and abandons it when it exceeds the limit (hanging download)."""
     import concurrent.futures as _cf
     with _cf.ThreadPoolExecutor(max_workers=1) as ex:
         fut = ex.submit(fn)
         try:
             return fut.result(timeout=seconds)
         except _cf.TimeoutError:
-            raise TimeoutError(f"przekroczono {seconds}s")
+            raise TimeoutError(f"exceeded {seconds}s")
 
 
 def fetch_text(d, deep, log, limit=90):
@@ -258,7 +263,7 @@ def extract(d, text, topic_en):
     prompt = (f"Research topic: {topic_en}\n"
               f"Paper: {d['title']} ({d['year']}, {d['journal']})\n\n"
               f"TEXT:\n{text[:24000]}\n\n"
-              "Rate the paper's relevance to the topic on a 1-5 scale (5 = empirical study or review exactly "
+              "Rate the paper's relevance to the topic on a 1-5 scale (5 = empirical study or review exactly "  # pl-ok: English (detector hits 'scale')
               "on topic; 3 = loosely related; 1-2 = different topic, or an essay/commentary with no data) "
               "and list 3-6 bullet points with the key FINDINGS relevant to the topic "
               "(write in English; state WHAT WAS FOUND, with numbers where given; "
@@ -271,7 +276,7 @@ def extract(d, text, topic_en):
         points = [p for p in (data.get("points") or []) if isinstance(p, str)]
     except Exception as e:
         if "timeout" in type(e).__name__.lower() or "Timeout" in repr(e):
-            return 2, ""          # praca zbyt kosztowna - pomijamy zamiast mielic drugi raz
+            return 2, ""          # paper too expensive - skip it instead of grinding a second time
         try:
             rel, points = 3, [llm(prompt, num_predict=600, timeout=120)]
         except Exception:
@@ -348,13 +353,13 @@ def read_docs(cands, items, seen, max_new, min_rel, deep, topic_en, index, log, 
             if not d.get("own"):
                 index_doc(index, d, text, rel)
         except Exception as e:
-            log(f"  (nie zaindeksowano: {e!r} @ {where()})")
+            log(f"  (not indexed: {e!r} @ {where()})")
         added += 1
     return added
 
 
 def cluster_items(items, log):
-    """Grupuje zrodla tematycznie (embeddingi + k-means, bez nowych zaleznosci)."""
+    """Groups sources by theme (embeddings + k-means, no new dependencies)."""
     import numpy as np
     import ollama
     c = ollama.Client(host=OLLAMA)
@@ -386,7 +391,7 @@ def cluster_items(items, log):
     for g in big:
         groups.remove(g)
         groups += [g[:len(g) // 2], g[len(g) // 2:]]
-    log(f"  themes: {len(groups)} (po {', '.join(str(len(g)) for g in groups)} sources)")
+    log(f"  themes: {len(groups)} ({', '.join(str(len(g)) for g in groups)} sources each)")
     return groups
 
 
@@ -394,7 +399,7 @@ SEC_CITE = re.compile(r"\[(\d+)\]")
 
 
 def remap_citations(text, idxs):
-    """Lokalne numery [1..n] -> globalne; numery spoza zakresu znikaja."""
+    """Local numbers [1..n] -> global ones; numbers out of range are dropped."""
     n = len(idxs)
 
     def sub(m):
@@ -405,28 +410,28 @@ def remap_citations(text, idxs):
 
 
 def strip_unknown(text, allowed):
-    """Usuwa cytowania numerow spoza zbioru dozwolonych."""
+    """Removes citations of numbers outside the allowed set."""
     return SEC_CITE.sub(lambda m: m.group(0) if int(m.group(1)) in allowed else "", text)
 
 
 def theme_section(topic, items, idxs, log, n, used=()):
-    """Sekcja pisana zdaniami of jawnym przypisaniem zrodla (JSON) - numer nie moze sie przesunac."""
+    """Section written as sentences with an explicit source assignment (JSON) - a number cannot shift."""
     import json as _json
     idxs = sorted(idxs, key=lambda i: items[i][2], reverse=True)[:14]
     refs = "\n\n".join(
-        f"[{k}] {items[i][0]['title']} ({items[i][0]['year']})\nUstalenia:\n{items[i][1][:700]}"
+        f"[{k}] {items[i][0]['title']} ({items[i][0]['year']})\nFindings:\n{items[i][1][:700]}"
         for k, i in enumerate(idxs, 1))
-    taken = ("\nTe nazwy są zajęte przez inne sekcje, NIE powtarzaj ich ani wariantów: "
+    taken = ("\nThese names are taken by other sections, do NOT repeat them or variants: "
              + "; ".join(used) + ".\n") if used else ""
     prompt = (
-        f"Temat researchu: {topic}\n\nPoniżej źródła of jednego wątku tematycznego.\n"
+        f"Research topic: {topic}\n\nBelow are the sources of one thematic thread.\n"
         "Write 6-10 sentences in English about the FINDINGS in these papers, plus a short theme name "
         "(3-6 words naming a SPECIFIC mechanism or class, not 'The role of X in...').\n"
         + taken +
         "EVERY sentence must come from EXACTLY ONE source, whose number you give separately. "
         "Do not put square brackets inside the sentence text. Do not summarise papers one by one "
         "— skip sources that add nothing to the theme.\n"
-        'Odpowiedz wyłącznie JSON: {"nazwa": "...", "zdania": [{"tekst": "...", "zrodlo": 3}, ...]}\n'
+        'Reply with JSON only: {"name": "...", "sentences": [{"text": "...", "source": 3}, ...]}\n'
         f"Allowed source numbers: 1-{len(idxs)}.\n\nSOURCES:\n" + refs)
     try:
         import ollama
@@ -437,25 +442,26 @@ def theme_section(topic, items, idxs, log, n, used=()):
     except Exception as e:
         log(f"  (section {n} failed: {e!r})")
         return ""
-    name = str(d.get("nazwa") or f"Theme {n}").strip().lstrip("#").strip()
+    # pl-ok: keys "nazwa"/"zdania"/"tekst"/"zrodlo" from the old Polish prompt are still accepted
+    name = str(d.get("name") or d.get("nazwa") or f"Theme {n}").strip().lstrip("#").strip()  # pl-ok: legacy key
     out = []
-    for zd in (d.get("zdania") or []):
-        txt = str(zd.get("tekst") or "").strip()
+    for sent in (d.get("sentences") or d.get("zdania") or []):  # pl-ok: legacy key
+        txt = str(sent.get("text") or sent.get("tekst") or "").strip()  # pl-ok: legacy key
         try:
-            k = int(zd.get("zrodlo"))
+            k = int(sent.get("source", sent.get("zrodlo")))  # pl-ok: legacy key
         except (TypeError, ValueError):
             continue
         if txt and 1 <= k <= len(idxs):
             out.append(f"{txt.rstrip('.')} [{idxs[k - 1] + 1}].")
     if not out:
-        log(f"  (section {n}: brak sentences)")
+        log(f"  (section {n}: no sentences)")
         return ""
     log(f"  section {n}: ## {name[:55]} ({len(out)} sentences)")
     return f"## {name}\n\n" + " ".join(out)
 
 
 def write_report_large(topic, items, log):
-    """Raport of wielu zrodel: watki tematyczne -> sekcje -> streszczenie."""
+    """Report from many sources: thematic threads -> sections -> summary."""
     log(f"Thematic synthesis from {len(items)} sources…")
     groups = cluster_items(items, log)
     if len(items) > 90:
@@ -486,7 +492,7 @@ def write_report_large(topic, items, log):
     rev = rev_mod.review(topic, body, items, log)
     if rev_mod.needs_fix(rev):
         bad = set()
-        for b in rev["bledy"]:
+        for b in rev["errors"]:
             bad |= {int(x) for x in SEC_CITE.findall(b)}
         if bad:
             kept, dropped = [], 0
@@ -494,14 +500,14 @@ def write_report_large(topic, items, log):
                 lines = s.split("\n\n", 1)
                 head_ln, txt = (lines[0], lines[1]) if len(lines) == 2 else (lines[0], "")
                 keep = []
-                for zd in re.split(r"(?<=\]\.)\s+", txt):
-                    nums = {int(x) for x in SEC_CITE.findall(zd)}
+                for sent in re.split(r"(?<=\]\.)\s+", txt):
+                    nums = {int(x) for x in SEC_CITE.findall(sent)}
                     if nums & bad:
                         dropped += 1
-                    elif zd.strip():
-                        keep.append(zd.strip())
+                    elif sent.strip():
+                        keep.append(sent.strip())
                 total = len([x for x in re.split(r"(?<=\]\.)\s+", txt) if x.strip()])
-                if total and len(keep) < total * 0.5:   # nie patroszymy sekcji
+                if total and len(keep) < total * 0.5:   # do not gut a section
                     keep = [x.strip() for x in re.split(r"(?<=\]\.)\s+", txt) if x.strip()]
                     dropped -= (total - len(keep))
                 kept.append(f"{head_ln}\n\n" + " ".join(keep) if keep else "")
@@ -510,8 +516,8 @@ def write_report_large(topic, items, log):
             log(f"Removed {dropped} flagged sentences; {len(sections)} sections left.")
             rev2 = rev_mod.review(topic, body, items, log)
             if rev2:
-                log(f"After revision: answers {rev2['odpowiedz']}/5, evidence {rev2['dowody']}/5, "
-                    f"completeness {rev2['kompletnosc']}/5")
+                log(f"After revision: answers {rev2['answers']}/5, evidence {rev2['evidence']}/5, "
+                    f"completeness {rev2['completeness']}/5")
         else:
             log("Reviewer named no specific sources — leaving sections unchanged.")
     try:
@@ -542,7 +548,7 @@ def write_report_large(topic, items, log):
 
 def md_to_pdf(md_text, pdf_path, title):
     body = re.sub(r"\A---.*?---\s*", "", md_text, flags=re.S)
-    # fpdf nie obsluguje znacznikow w komorkach tabel - czyscimy wiersze tabel
+    # fpdf does not handle markup in table cells - strip it from table rows
     _lines = []
     for _ln in body.splitlines(keepends=True):
         if _ln.lstrip().startswith("|"):
@@ -551,7 +557,7 @@ def md_to_pdf(md_text, pdf_path, title):
         _lines.append(_ln)
     body = "".join(_lines)
     html = markdown.markdown(body, extensions=["extra", "sane_lists"])
-    # fpdf nie obsluguje zadnych zagniezdzonych znacznikow w <td> - zdejmujemy je
+    # fpdf does not handle any nested tags inside <td> - remove them
     def _clean_td(m):
         inner = re.sub(r"</?(sup|sub|strong|b|em|i|code|span|small)[^>]*>", "", m.group(2))
         return f"<{m.group(1)}>{inner}</{m.group(1)}>"
@@ -590,17 +596,17 @@ def save_report(topic, report, items, gaps):
             f"# {topic}\n\n")
     gaps_md = ""
     if gaps:
-        gaps_md = "\n\n## Luki i pytania zidentyfikowane w trakcie researchu\n" + "\n".join(f"- {g}" for g in gaps)
+        gaps_md = "\n\n## Gaps and questions identified during research\n" + "\n".join(f"- {g}" for g in gaps)
     path.write_text(head + report.strip() + gaps_md + "\n\n## References\n" + biblio + "\n", encoding="utf-8")
     try:
         md_to_pdf(path.read_text(encoding="utf-8"), path.with_suffix(".pdf"), topic)
     except Exception as e:
-        print("PDF nie powstał:", e)
+        print("PDF not created:", e)
     return path
 
 
 def _save_contradictions(pairs, log):
-    """Dopisuje pary sprzecznych ustalen (z DOI) do data/contradictions.jsonl."""
+    """Appends pairs of contradictory findings (with DOIs) to data/contradictions.jsonl."""
     if not pairs:
         return
     import json as _json
@@ -622,7 +628,7 @@ def _save_contradictions(pairs, log):
             for p in pairs:
                 ua, ub = p["a"].get("url", ""), p["b"].get("url", "")
                 if not ua or not ub or frozenset((ua, ub)) in seen:
-                    continue      # bez identyfikatorow pary nie da sie potem rozpoznac
+                    continue      # without identifiers the pair cannot be recognised later
                 seen.add(frozenset((ua, ub)))
                 fh.write(_json.dumps({"ts": _time.strftime("%Y-%m-%d"), **p}, ensure_ascii=False) + "\n")
                 added += 1
@@ -632,9 +638,13 @@ def _save_contradictions(pairs, log):
         log(f"  (contradictions not saved: {type(e).__name__})")
 
 
-def run(topic, deep, max_docs, index, log, use_own=True, level="szybko"):
+def run(topic, deep, max_docs, index, log, use_own=True, level="quick"):
     STORE.mkdir(parents=True, exist_ok=True)
-    budget_min, n_queries, per_query, max_read, n_seeds = LEVELS.get(level, LEVELS["quick"])
+    level = LEVEL_ALIASES.get(level, level)
+    if level not in LEVELS:
+        log(f"Unknown research level {level!r} - using quick.")
+        level = "quick"
+    budget_min, n_queries, per_query, max_read, n_seeds = LEVELS[level]
     start = time.time()
     deadline = start + budget_min * 60
     try:
@@ -646,8 +656,9 @@ def run(topic, deep, max_docs, index, log, use_own=True, level="szybko"):
     log(f"Mode: {level} — budget {budget_min} min, up to {max_read} papers. Generating queries…")
     queries, topic_en = make_queries(topic, log, n_queries)
     import re as _re
-    _pl = bool(_re.search(r"[ąćęłńóśźżĄĆĘŁŃÓŚŹŻ]", topic))
-    if len(queries) < 2 or (_pl and topic_en.strip().lower() == topic.strip().lower()):
+    # a Polish topic that came back untranslated means query generation failed
+    has_polish = bool(_re.search(r"[ąćęłńóśźżĄĆĘŁŃÓŚŹŻ]", topic))  # pl-ok: detects Polish user input
+    if len(queries) < 2 or (has_polish and topic_en.strip().lower() == topic.strip().lower()):
         raise RuntimeError("Could not build search queries — research aborted.")
     seen, items, gaps = set(), [], []
 
@@ -668,7 +679,7 @@ def run(topic, deep, max_docs, index, log, use_own=True, level="szybko"):
     docs = collect(queries, per_query=per_query, log=log)
     read_docs(docs, items, seen, int(max_read * 0.55), 3, deep, topic_en, index, log, deadline)
 
-    # Faza 2: kula sniezna (wielokrotna, dopoki starcza czasu)
+    # Phase 2: snowball (repeated while time allows)
     rounds = 0
     while items and time.time() < deadline and rounds < (5 if max_read > 300 else 3) and len(items) < max_read:
         rounds += 1
@@ -685,7 +696,7 @@ def run(topic, deep, max_docs, index, log, use_own=True, level="szybko"):
                 try:
                     cands += sci_search.s2_related(d) + sci_search.epmc_related(d)
                 except Exception as e:
-                    log(f"  (pominięto powiązane: {e!r})")
+                    log(f"  (related papers skipped: {e!r})")
             cands = dedupe(cands, seen)
             before = len(cands)
             cands = [c for c in cands if on_topic(c, words, 2)]
@@ -698,10 +709,10 @@ def run(topic, deep, max_docs, index, log, use_own=True, level="szybko"):
             if added == 0:
                 break
         except Exception as e:
-            log(f"Snowball przerwana: {e!r} @ {where()} — idę dalej.")
+            log(f"Snowball aborted: {e!r} @ {where()} — continuing.")
             break
 
-    # Faza 3: luki
+    # Phase 3: gaps
     if items and time.time() < deadline:
         try:
             log("Looking for gaps in the findings so far…")
@@ -711,7 +722,7 @@ def run(topic, deep, max_docs, index, log, use_own=True, level="szybko"):
                 read_docs(docs3, items, seen, max(10, max_read // 4), 4, deep,
                           topic_en, index, log, deadline)
         except Exception as e:
-            log(f"Faza luk przerwana: {e!r} @ {where()} — idę dalej.")
+            log(f"Gap phase aborted: {e!r} @ {where()} — continuing.")
 
     if not items:
         raise RuntimeError("No relevant papers found for this topic.")
@@ -732,7 +743,7 @@ def run(topic, deep, max_docs, index, log, use_own=True, level="szybko"):
         con = contradictions.find(topic, items, log)
         if con:
             report = report.rstrip() + "\n" + con
-        _save_contradictions(contradictions.LAST_PAIRS, log)   # pary z DOI - KAG ostrzega o sporach
+        _save_contradictions(contradictions.LAST_PAIRS, log)   # pairs with DOIs - KAG warns about disputes
     except Exception as e:
         log(f"(contradiction scan skipped: {e!r})")
     try:
@@ -744,7 +755,7 @@ def run(topic, deep, max_docs, index, log, use_own=True, level="szybko"):
     path = save_report(topic, report, items, gaps)
     try:
         index.insert(Document(text=path.read_text(encoding="utf-8"),
-                              metadata={"file_name": f"RAPORT {path.stem}", "kind": "report"}))
+                              metadata={"file_name": f"RAPORT {path.stem}", "kind": "report"}))  # pl-ok: index marker matched elsewhere
     except Exception as e:
         log(f"(report not indexed: {e!r})")
     log("Knowledge graph and communities will update in the background.")

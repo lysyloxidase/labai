@@ -1,4 +1,4 @@
-"""LabAI - okno Windows. Mozg (RAG, research, pamiec, graf, narzedzia) w Ubuntu/WSL pod localhost:9000."""
+"""LabAI - Windows window. The brain (RAG, research, memory, graph, tools) runs in Ubuntu/WSL at localhost:9000."""
 import json
 import os
 import re
@@ -103,7 +103,7 @@ class LabAI(ctk.CTk, TkinterDnD.DnDWrapper):
                              "or: /kag question · /research topic · /remember fact · /memory")
         threading.Thread(target=self.boot, daemon=True).start()
 
-    # --- mozg ---
+    # --- backend ---
     def boot(self):
         st = backend_status()
         if st is None:
@@ -128,7 +128,7 @@ class LabAI(ctk.CTk, TkinterDnD.DnDWrapper):
             txt = f"Documents: {st['docs']}   |   chunks indexed: {st['fragments']}"
         self.set_status(txt)
 
-    # --- wypisywanie ---
+    # --- output ---
     def insert_linked(self, text):
         tb = self.chat._textbox
         pos = 0
@@ -174,7 +174,7 @@ class LabAI(ctk.CTk, TkinterDnD.DnDWrapper):
     def set_status(self, text):
         self.after(0, lambda: self.status.configure(text=text))
 
-    # --- pliki ---
+    # --- files ---
     def on_drop(self, event):
         paths = [Path(p) for p in self.tk.splitlist(event.data)]
         good = [p for p in paths if p.suffix.lower() in EXTS and p.exists()]
@@ -186,9 +186,9 @@ class LabAI(ctk.CTk, TkinterDnD.DnDWrapper):
 
     def add_documents(self):
         files = filedialog.askopenfilenames(
-            title="Wybierz pliki", initialdir=str(Path.home() / "Downloads"),
+            title="Choose files", initialdir=str(Path.home() / "Downloads"),
             filetypes=[("Supported", "*.pdf *.docx *.xlsx *.xls *.csv *.tsv *.txt *.md"),
-                       ("Wszystkie", "*.*")])
+                       ("All files", "*.*")])
         if files:
             threading.Thread(target=self.upload, args=([Path(f) for f in files],), daemon=True).start()
 
@@ -215,12 +215,12 @@ class LabAI(ctk.CTk, TkinterDnD.DnDWrapper):
     # --- research ---
     def start_research(self, topic=None):
         if topic is None:
-            topic = ctk.CTkInputDialog(text="Temat researchu (po polsku lub angielsku):",
+            topic = ctk.CTkInputDialog(text="Research topic (English or Polish):",
                                        title="Research").get_input()
         if not topic or not topic.strip():
             return
         topic = topic.strip()
-        force = topic.startswith("!")          # /research! temat - zawsze nowy research
+        force = topic.startswith("!")          # /research! topic - always a new research run
         topic = topic.lstrip("!").strip()
         if not topic:
             return
@@ -229,15 +229,15 @@ class LabAI(ctk.CTk, TkinterDnD.DnDWrapper):
             self._launch_research(topic)
             return
         prev_rb = self.research_btn.cget("text")
-        self.research_btn.configure(state="disabled", text="Sprawdzam…")
+        self.research_btn.configure(state="disabled", text="Checking…")
         threading.Thread(target=self._route, args=(topic, prev_rb), daemon=True).start()
 
     def _route(self, topic, prev_rb):
-        """Przelacznik: temat juz badany -> odpowiedz z biblioteki (KAG), nowy -> research."""
+        """Switch: topic already researched -> answer from the library (KAG), new -> research."""
         try:
             d = requests.get(f"{API}/route", params={"topic": topic}, timeout=90).json()
         except Exception as e:
-            d = {"route": "research", "reason": f"Przełącznik niedostępny ({type(e).__name__}) - robię research."}
+            d = {"route": "research", "reason": f"Router unavailable ({type(e).__name__}) - running research."}
         self.after(0, lambda: self._after_route(topic, d, prev_rb))
 
     def _after_route(self, topic, d, prev_rb):
@@ -255,7 +255,7 @@ class LabAI(ctk.CTk, TkinterDnD.DnDWrapper):
         deep = self.deep_on.get()
         self.append("LabAI", f"Starting research ({self.level.get()}" +
                   (", full texts)." if deep else ", abstracts).") + " Progress below:")
-        self.research_btn.configure(state="disabled", text="Trwa…")
+        self.research_btn.configure(state="disabled", text="Running…")
         threading.Thread(target=self.research_job, args=(topic, deep), daemon=True).start()
 
     def research_job(self, topic, deep):
@@ -278,7 +278,7 @@ class LabAI(ctk.CTk, TkinterDnD.DnDWrapper):
                     fails = 0
                 except Exception:
                     fails += 1
-                    if fails >= 20:          # ~1 min bez kontaktu
+                    if fails >= 20:          # ~1 min without contact
                         self.after(0, lambda: self.append_line(
                             "    (lost contact with the service — research may still be running; "
                             "the report will appear in the vault)", "dim"))
@@ -292,7 +292,7 @@ class LabAI(ctk.CTk, TkinterDnD.DnDWrapper):
                     break
             if st.get("status") == "done":
                 res = st["result"]
-                summary = self.section(res["report"], "Streszczenie")
+                summary = self.section(res["report"], "Summary", "Streszczenie")  # pl-ok: heading of reports written by older versions
                 self.after(0, lambda: self.append(
                     "LabAI", f"\nReport ready ({res['n_sources']} sources).\n\n{summary}"))
                 _pdf, _md = res.get("pdf_path", ""), res["report_path"]
@@ -314,9 +314,12 @@ class LabAI(ctk.CTk, TkinterDnD.DnDWrapper):
         self.refresh()
 
     @staticmethod
-    def section(md, name):
-        m = re.search(rf"## {name}\s*\n(.*?)(?=\n## |\Z)", md, re.S)
-        return m.group(1).strip() if m else md[:1500]
+    def section(md, *names):
+        for name in names:
+            m = re.search(rf"## {name}\s*\n(.*?)(?=\n## |\Z)", md, re.S)
+            if m:
+                return m.group(1).strip()
+        return md[:1500]
 
     def open_reports(self):
         try:
@@ -324,10 +327,10 @@ class LabAI(ctk.CTk, TkinterDnD.DnDWrapper):
         except Exception as e:
             self.append("LabAI", f"Cannot open folder: {e}")
 
-    # --- graf ---
+    # --- graph ---
     def build_graph(self):
         self.append("LabAI", "Building knowledge graph from new documents…")
-        self.graph_btn.configure(state="disabled", text="Trwa…")
+        self.graph_btn.configure(state="disabled", text="Running…")
         threading.Thread(target=self.graph_job, daemon=True).start()
 
     def graph_job(self):
@@ -346,29 +349,29 @@ class LabAI(ctk.CTk, TkinterDnD.DnDWrapper):
                     break
             res = st.get("result") or {}
             msg = (f"Graph updated: {res.get('documents', 0)} new documents, "
-                   f"{res.get('entities', 0)} encji." if st.get("status") == "done"
+                   f"{res.get('entities', 0)} entities." if st.get("status") == "done"
                    else "Graph build failed.")
             self.after(0, lambda: self.append("LabAI", msg))
         except Exception as e:
             self.after(0, lambda: self.append("LabAI", f"Graph error: {e}"))
         self.after(0, lambda: self.graph_btn.configure(state="normal", text="Graph"))
 
-    # --- pamiec ---
+    # --- memory ---
     def open_profile(self):
         try:
-            os.startfile(wsl_win_path(f"{CFG['home']}/labai/vault/memory/profil.md"))
+            os.startfile(wsl_win_path(f"{CFG['home']}/labai/vault/memory/profil.md"))  # pl-ok: existing vault file name
         except Exception as e:
             self.append("LabAI", f"Cannot open profile: {e}")
 
     def memory_command(self, cmd, arg):
         try:
-            if cmd == "zapamietaj":
+            if cmd == "remember":
                 if not arg:
                     self.append("LabAI", "Usage: /remember <fact to store>")
                     return
                 requests.post(f"{API}/memory/fact", json={"text": arg}, timeout=30)
                 self.append("LabAI", f"Stored: {arg}")
-            elif arg.lower().startswith("aktualizuj"):
+            elif arg.lower().startswith(("update", "aktualizuj")):  # pl-ok: matches user input
                 requests.post(f"{API}/memory/update", timeout=30)
                 self.append("LabAI", "Updating profile from recent conversations (in background).")
             else:
@@ -377,9 +380,9 @@ class LabAI(ctk.CTk, TkinterDnD.DnDWrapper):
         except Exception as e:
             self.append("LabAI", f"Memory error: {e}")
 
-    # --- czat ze strumieniowaniem ---
+    # --- streaming chat ---
     def kag_job(self, question, prev_btn):
-        """KAG-lite w tle: log na biezaco, potem odpowiedz ze zrodlami (wzorzec jak research_job)."""
+        """KAG-lite in the background: live log, then the answer with sources (same pattern as research_job)."""
         try:
             r0 = requests.post(f"{API}/kag", json={"question": question}, timeout=30).json()
             job = r0.get("job_id")
@@ -452,20 +455,20 @@ class LabAI(ctk.CTk, TkinterDnD.DnDWrapper):
         if low.startswith("/research"):
             self.start_research(q[len("/research"):].strip() or None)
             return
-        if low.startswith(("/remember", "/zapamietaj")):
+        if low.startswith(("/remember", "/zapamietaj")):  # pl-ok: matches user input
             self.append("You", q)
-            self.memory_command("zapamietaj", q.split(None, 1)[1].strip() if " " in q else "")
+            self.memory_command("remember", q.split(None, 1)[1].strip() if " " in q else "")
             return
-        if low.startswith(("/memory", "/pamiec")):
+        if low.startswith(("/memory", "/pamiec")):  # pl-ok: matches user input
             self.append("You", q)
-            self.memory_command("pamiec", q.split(None, 1)[1].strip() if " " in q else "")
+            self.memory_command("memory", q.split(None, 1)[1].strip() if " " in q else "")
             return
         self.append("You", q)
         self.send_btn.configure(state="disabled", text="Thinking…")
         threading.Thread(target=self.work_stream, args=(q, self.code_mode), daemon=True).start()
 
     def queue_cmd(self, rest):
-        """/queue [temat | start | lista | wyczysc]"""
+        """/queue [topic | start | list | clear]"""
         try:
             if not rest or rest == "list":
                 d = requests.get(f"{API}/queue", timeout=30).json()
@@ -474,14 +477,14 @@ class LabAI(ctk.CTk, TkinterDnD.DnDWrapper):
                     extra = f" — {x.get('n_sources')} sources" if x.get("n_sources") else ""
                     lines.append(f"  {i}. [{x['status']}] {x['topic']}{extra}")
                 if len(lines) == 1:
-                    lines.append("  (empty — add: /queue topic badania)")
+                    lines.append("  (empty — add: /queue <research topic>)")
                 self.after(0, lambda m="\n".join(lines): self.append("LabAI", m))
             elif rest == "start":
                 d = requests.post(f"{API}/queue/start", timeout=30).json()
                 msg = (f"Queue started ({d['queued']} topics). Reports go to the vault."
                        if d.get("ok") else d.get("error", "failed"))
                 self.after(0, lambda m=msg: self.append("LabAI", m))
-            elif rest in ("clear", "clear"):
+            elif rest == "clear":
                 d = requests.post(f"{API}/queue/clear", timeout=30).json()
                 self.after(0, lambda m=f"Removed {d['removed']} finished.":
                            self.append("LabAI", m))
@@ -489,22 +492,23 @@ class LabAI(ctk.CTk, TkinterDnD.DnDWrapper):
                 d = requests.post(f"{API}/queue/add", timeout=30,
                                   json={"topics": [rest], "level": self.level.get(),
                                         "deep": self.deep_on.get()}).json()
-                self.after(0, lambda m=f"Added do kolejki ({d['queued']} total): {rest}\n"
+                self.after(0, lambda m=f"Added to queue ({d['queued']} total): {rest}\n"
                            "Start with: /queue start": self.append("LabAI", m))
         except Exception as e:
             self.after(0, lambda m=f"Queue error: {e}": self.append("LabAI", m))
 
     def focus_for(self, q):
-        """Czy pytanie dotyczy ostatnio wgranego pliku?"""
+        """Is the question about the most recently uploaded file?"""
         if not self.last_files:
             return ""
         low = q.lower()
-        cues = ("ten dokument", "tego dokumentu", "tym dokumencie", "ten plik", "tego pliku",
-                "tym pliku", "ten artykuł", "tego artykułu", "tym artykule", "ten pdf",
-                "ten tekst", "tej pracy", "tę pracę", "załączon", "wgran", "przesłan",
+        cues = ("ten dokument", "tego dokumentu", "tym dokumencie", "ten plik", "tego pliku",  # pl-ok: matches user input
+                "tym pliku", "ten artykuł", "tego artykułu", "tym artykule", "ten pdf",  # pl-ok: matches user input
+                "ten tekst", "tej pracy", "tę pracę", "załączon", "wgran", "przesłan",  # pl-ok: matches user input
                 "this document", "this file", "this paper", "this pdf", "this text",
                 "the document", "the file", "the paper", "attached", "uploaded",
-                "ostatni dokument", "ostatnio dodan")
+                "ostatni dokument", "ostatnio dodan",  # pl-ok: matches user input
+                "last document", "recently added", "latest document")
         return self.last_files[-1] if any(c in low for c in cues) else ""
 
     def work_stream(self, q, code=False):

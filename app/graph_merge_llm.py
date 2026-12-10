@@ -1,18 +1,16 @@
-"""Scalanie duplikatow - etap 2: kandydaci po podobienstwie nazw + decyzja modelu."""
+"""Merging duplicates - stage 2: candidates by name similarity + the model's decision."""
 import json
 import re
-import shutil
 from collections import defaultdict
 from difflib import SequenceMatcher
 from pathlib import Path
 
 import ollama
 
-from graph_merge import ALIASES, NOTES, SRC, VAULT, norm, pick_main
+from graph_merge import NOTES, SRC, _distinguishing, backup, norm, pick_main, save_aliases
 
 OLLAMA = "http://localhost:11434"
 MODEL = "qwen35-rag"
-BACKUP2 = VAULT / ".graf_kopia2"
 MAX_CLUSTER = 8
 BATCH = 8
 
@@ -38,7 +36,7 @@ def contained(a, b):
 
 
 def clusters(names):
-    """Grupy kandydatow: wspolny rzadki token, zawieranie sie nazw albo wysokie podobienstwo."""
+    """Candidate groups: a shared rare token, one name containing the other, or high similarity."""
     keys = {n: norm(n) for n in names}
     buckets = defaultdict(list)
     for n, k in keys.items():
@@ -70,20 +68,21 @@ def clusters(names):
 
 
 def ask_model(batch):
-    listing = "\n".join(f"Grupa {i}: " + " | ".join(c) for i, c in enumerate(batch, 1))
+    listing = "\n".join(f"Group {i}: " + " | ".join(c) for i, c in enumerate(batch, 1))
     prompt = (
         "Below are groups of scientific concept names. In each group, say which names mean EXACTLY the same "
         "concept (synonyms, spelling variants, abbreviation and full form). Names for related but "
         "different concepts (a protein and its inhibitor, a process and its measure) are NOT the same.\n"
         "Use only names from the list, do not change their spelling. Skip groups with no synonyms.\n"
-        'Reply with JSON only: {"grupy": [["name", "name"], ["name", "name", "name"]]}\n\n'
+        'Reply with JSON only: {"groups": [["name", "name"], ["name", "name", "name"]]}\n\n'
         + listing)
     r = ollama.Client(host=OLLAMA).chat(
         model=MODEL, messages=[{"role": "user", "content": prompt}], think=False,
         format="json", options={"temperature": 0.0, "num_predict": 900})
     allowed = {n for c in batch for n in c}
     out = []
-    for g in (json.loads(r.message.content).get("grupy") or []):
+    data = json.loads(r.message.content)
+    for g in (data.get("groups") or data.get("grupy") or []):  # pl-ok: "grupy" = key of the older prompt
         g = [x for x in g if isinstance(x, str) and x in allowed]
         if len(set(g)) > 1:
             out.append(sorted(set(g)))
@@ -91,15 +90,15 @@ def ask_model(batch):
 
 
 def merge_groups(groups):
-    if not BACKUP2.exists():
-        shutil.copytree(NOTES, BACKUP2)
-        print("Kopia zapasowa:", BACKUP2)
+    backup()
     alias_map = {}
     for names in groups:
         paths = {n: NOTES / f"{n}.md" for n in names if (NOTES / f"{n}.md").exists()}
+        main = pick_main(list(paths)) if paths else None
+        # same safeguard as in stage 1: the model does not merge IL-1α with IL-1β or p53+/- with p53-/-
+        paths = {n: p for n, p in paths.items() if n == main or not _distinguishing(n, main)}
         if len(paths) < 2:
             continue
-        main = pick_main(list(paths))
         txt = paths[main].read_text(encoding="utf-8")
         for other, p in paths.items():
             if other == main:
@@ -113,13 +112,14 @@ def merge_groups(groups):
                     line = line.strip()
                     if line.startswith("- ") and line not in txt:
                         txt = txt.replace(f"{section}\n", f"{section}\n{line}\n", 1)
-            p.unlink()
-            alias_map[other] = main
         others = [n for n in paths if n != main]
         if others:
-            alias_line = "aliasy: [" + ", ".join(f'"{o}"' for o in others) + "]"
+            alias_line = "aliases: [" + ", ".join(f'"{o}"' for o in others) + "]"  # Obsidian frontmatter key
             txt = re.sub(r"(^---\n)", rf"\1{alias_line}\n", txt, count=1)
-        paths[main].write_text(txt, encoding="utf-8")
+        paths[main].write_text(txt, encoding="utf-8")      # write first, delete afterwards
+        for other in others:
+            paths[other].unlink()
+            alias_map[other] = main
     for p in list(NOTES.glob("*.md")) + list(SRC.glob("*.md")):
         t = p.read_text(encoding="utf-8")
         out = t
@@ -128,12 +128,7 @@ def merge_groups(groups):
                 out = re.sub(rf"\[\[{re.escape(old)}(\|[^\]]*)?\]\]", f"[[{new}]]", out)
         if out != t:
             p.write_text(out, encoding="utf-8")
-    try:
-        old_map = json.loads(ALIASES.read_text(encoding="utf-8"))
-    except Exception:
-        old_map = {}
-    old_map.update(alias_map)
-    ALIASES.write_text(json.dumps(old_map, ensure_ascii=False, indent=1), encoding="utf-8")
+    save_aliases(alias_map)
     return alias_map
 
 
@@ -148,9 +143,9 @@ def run(dry_run=True):
             confirmed += ask_model(batch)
         except Exception as e:
             print("  (batch skipped:", e, ")")
-        print(f"  {min(i + BATCH, len(cl))}/{len(cl)}  potwierdzonych grup: {len(confirmed)}")
+        print(f"  {min(i + BATCH, len(cl))}/{len(cl)}  confirmed groups: {len(confirmed)}")
     if dry_run:
-        print(f"\nDo scalenia: {len(confirmed)} grup\n")
+        print(f"\nTo merge: {len(confirmed)} groups\n")
         for g in confirmed[:40]:
             main = pick_main(g)
             print(f"  {main}  ←  {', '.join(n for n in g if n != main)}")

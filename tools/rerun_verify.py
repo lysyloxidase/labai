@@ -7,8 +7,9 @@ old = {r["claim"][:80]: r["verdict"] for r in c["verification"]}
 print()
 for r in rep:
     was = old.get(r["claim"][:80], "?")
-    bad_now, bad_was = r["verdict"].startswith(("no", "partial")), was.startswith(("no", "partial"))
-    print(f"{'⚠' if bad_now else '✓'} teraz [{r['verdict']}] wcześniej [{was}]"
-          f"{'   <-- ZMIANA' if bad_now != bad_was else ''}  {r['claim'][:110]}")
+    sym = {"flag": "⚠", "ok": "✓", "unchecked": "?"}
+    now_c, was_c = kag.verdict_class(r["verdict"]), kag.verdict_class(was)
+    print(f"{sym[now_c]} now [{r['verdict']}] before [{was}]"
+          f"{'   <-- CHANGED' if now_c != was_c else ''}  {r['claim'][:110]}")
     if r["missing"]:
-        print(f"      brak: {r['missing']}")
+        print(f"      missing: {r['missing']}")

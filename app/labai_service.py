@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""LabAI backend: RAG + czat + research + pamiec + graf + narzedzia. Usluga HTTP na porcie 9000."""
+"""LabAI backend: RAG + chat + research + memory + graph + tools. HTTP service on port 9000."""
 import json
+import os
 import re
 import threading
 import uuid
@@ -19,7 +20,10 @@ from llama_index.embeddings.ollama import OllamaEmbedding
 from llama_index.llms.ollama import Ollama
 from llama_index.vector_stores.qdrant import QdrantVectorStore
 
-import code_mode
+try:
+    import code_mode            # /code mode: local module, outside the repository (not deployed)
+except ImportError:
+    code_mode = None
 import files_in
 import communities
 import graph
@@ -32,7 +36,8 @@ import tools
 OLLAMA = "http://localhost:11434"
 MODEL = "qwen35-rag"
 COLLECTION = "labai_docs"
-CTX = 65536
+# 65536 does not fit on an RTX 3060 (cudaMalloc failed, LABAI.md); matches the Modelfile
+CTX = int(os.environ.get("LABAI_CTX", "16384"))
 RAW = Path.home() / "labai" / "data" / "raw"
 PARSED = Path.home() / "labai" / "data" / "parsed"
 META = PARSED / "meta"
@@ -64,7 +69,7 @@ def llm_json(prompt):
     return r.message.content
 
 
-# ---------- indeks / silnik ----------
+# ---------- index / engine ----------
 def get_index():
     if S["index"] is None:
         S["client"] = QdrantClient(host="localhost", port=6333)
@@ -98,7 +103,7 @@ def system_with_memory(question):
     except Exception:
         gctx, ents = "", []
     if gctx:
-        comm = communities.context_for(q)
+        comm = communities.context_for(question)
         if comm:
             sp += ("\n\nKNOWLEDGE GRAPH CLUSTERS (how topics in your library relate; "
                    "background only, never cite as a source):\n" + comm)
@@ -108,7 +113,7 @@ def system_with_memory(question):
 
 
 def maybe_tool(question):
-    """Uruchamia narzedzie obliczeniowe, jesli pytanie tego wymaga. Zwraca (tekst, nazwa)."""
+    """Runs a calculation tool if the question needs one. Returns (text, name)."""
     try:
         name, args = tools.plan_tool(question, llm_json)
     except Exception:
@@ -116,16 +121,28 @@ def maybe_tool(question):
     if not name:
         return "", None
     result = tools.run_tool(name, args)
-    return (f"\n\nWYNIK NARZĘDZIA {name}({json.dumps(args, ensure_ascii=False)}):\n"
+    return (f"\n\nTOOL RESULT {name}({json.dumps(args, ensure_ascii=False)}):\n"
             f"{json.dumps(result, ensure_ascii=False, indent=1)}\n"
-            "Ten wynik jest dokładny — oprzyj na nim odpowiedź i podaj go użytkownikowi."), name
+            "This result is exact — base your answer on it and give it to the user."), name
 
 
-# ---------- metadane dokumentow ----------
+TOOL_NOTE = ("\nThis question was answered by a calculation tool, not the literature — "
+             "do NOT give any source numbers in square brackets.")
+# words that make a question include LabAI reports in retrieval (the user may write Polish or English)
+REPORT_CUES = ("raport", "ustalił", "ustalili", "moje wnioski",  # pl-ok: matches user input
+               "report", "my conclusions", "my findings")
+
+
+def wants_reports(question):
+    q = question.lower()
+    return any(w in q for w in REPORT_CUES)
+
+
+# ---------- document metadata ----------
 def extract_pdf_meta(md_text):
-    prompt = ("Z poniższego początku dokumentu naukowego wyciągnij metadane. Odpowiedz wyłącznie JSON: "
-              '{"title": "...", "authors": "Nazwisko I, Nazwisko I, ...", "year": "RRRR", '
-              '"journal": "...", "doi": "10.xxxx/... albo pusty tekst"}\n\n' + md_text[:4000])
+    prompt = ("Extract the metadata from the beginning of the scientific document below. Reply with JSON only: "
+              '{"title": "...", "authors": "Surname I, Surname I, ...", "year": "YYYY", '
+              '"journal": "...", "doi": "10.xxxx/... or an empty string"}\n\n' + md_text[:4000])
     data = json.loads(llm_json(prompt))
     return {k: str(data.get(k, "") or "").strip() for k in ("title", "authors", "year", "journal", "doi")}
 
@@ -158,17 +175,17 @@ threading.Thread(target=lambda: [ensure_meta(m) for m in sorted(PARSED.glob("*.m
 def apa_authors(authors):
     names = [a.strip() for a in re.split(r",|;| and ", authors or "") if a.strip()]
     if not names:
-        return "b.a."
+        return "n.a."
     if len(names) > 3:
-        return ", ".join(names[:3]) + " i in."
+        return ", ".join(names[:3]) + " et al."
     if len(names) > 1:
-        return ", ".join(names[:-1]) + " i " + names[-1]
+        return ", ".join(names[:-1]) + " & " + names[-1]
     return names[0]
 
 
 def apa(meta):
     url = meta.get("url") or (f"https://doi.org/{meta['doi']}" if meta.get("doi") else "")
-    s = f"{apa_authors(meta.get('authors'))} ({meta.get('year') or 'b.d.'}). {(meta.get('title') or '').rstrip('.')}."
+    s = f"{apa_authors(meta.get('authors'))} ({meta.get('year') or 'n.d.'}). {(meta.get('title') or '').rstrip('.')}."
     if meta.get("journal"):
         s += f" {meta['journal']}."
     if url:
@@ -204,22 +221,22 @@ def build_sources(resp):
     return text, rich
 
 
-# ---------- graf ----------
+# ---------- graph ----------
 def graph_sources():
     sources = []
     for md in sorted(PARSED.glob("*.md")):
         m = meta_for(md.name) or {}
         sources.append((md, {"title": m.get("title") or md.stem, "authors": m.get("authors", ""),
-                             "year": m.get("year", ""), "kind": "mój dokument",
+                             "year": m.get("year", ""), "kind": "my document",
                              "url": f"https://doi.org/{m['doi']}" if m.get("doi") else ""}))
     for md in sorted(RESEARCH_DOCS.glob("*.md"), key=lambda f: f.stat().st_mtime, reverse=True):
         lines = md.read_text(encoding="utf-8").splitlines()
         title = lines[0].lstrip("# ").strip() if lines else md.stem
         authors = lines[1].strip() if len(lines) > 1 else ""
         url = next((l.strip() for l in lines[:4] if l.startswith("http")), "")
-        sources.append((md, {"title": title, "authors": authors, "kind": "publikacja", "url": url}))
+        sources.append((md, {"title": title, "authors": authors, "kind": "publication", "url": url}))
     for md in sorted(REPORTS.glob("*.md")):
-        sources.append((md, {"title": f"RAPORT {md.stem}", "kind": "raport"}))
+        sources.append((md, {"title": f"RAPORT {md.stem}", "kind": "report"}))  # pl-ok: "RAPORT" title prefix is matched by kag/research
     return sources
 
 
@@ -230,14 +247,14 @@ def graph_update_quiet():
     try:
         res = graph.build(graph_sources(), lambda m: None, limit=120)
     except Exception as e:
-        print("graf: aktualizacja nie powiodła się:", e)
+        print("graph: update failed:", e)
         return
-    # spolecznosci dopiero na zaktualizowanym grafie, tylko gdy cos doszlo i nigdy dwie naraz
+    # communities only on the updated graph, only when something was added, and never two at once
     if res and res.get("documents") and _COMM_LOCK.acquire(blocking=False):
         try:
             communities.build(log=lambda *_: None)
         except Exception as e:
-            print("spolecznosci: przebudowa nie powiodla sie:", e)
+            print("communities: rebuild failed:", e)
         finally:
             _COMM_LOCK.release()
 
@@ -255,7 +272,7 @@ class ResearchReq(BaseModel):
     deep: bool = True
     max_docs: int = 15
     use_own: bool = True
-    level: str = "szybko"
+    level: str = "quick"
 
 
 class Text(BaseModel):
@@ -283,11 +300,9 @@ def ask(body: Ask):
     sp, ents = system_with_memory(body.question)
     tool_ctx, tool_name = maybe_tool(body.question)
     if tool_ctx:
-        sp += tool_ctx + ("\nTo pytanie rozwiązało narzędzie obliczeniowe, nie literatura — "
-                          "NIE podawaj żadnych numerów sources w nawiasach kwadratowych.")
+        sp += tool_ctx + TOOL_NOTE
     if body.rag and not tool_name:
-        q = body.question.lower()
-        include_reports = any(w in q for w in ("raport", "ustalił", "ustalili", "moje wnioski"))
+        include_reports = wants_reports(body.question)
         resp = make_engine(include_reports, sp, body.focus).query(body.question)
         answer, rich = build_sources(resp)
     else:
@@ -298,18 +313,24 @@ def ask(body: Ask):
         answer, rich = r.message.content, []
         S["history"].append({"role": "assistant", "content": answer})
     threading.Thread(target=memory.remember,
-                     args=(body.question, answer, "rag" if body.rag else "czat"), daemon=True).start()
+                     args=(body.question, answer, "rag" if body.rag else "chat"), daemon=True).start()
     return {"answer": answer, "sources": [s["apa"] for s in rich], "sources_rich": rich,
             "entities": ents, "tool": tool_name}
 
 
 @app.post("/ask_stream")
 def ask_stream(body: Ask):
-    """Odpowiedz strumieniowana: kolejne linie JSON (typ: meta | token | done)."""
+    """Streamed answer: successive JSON lines (type: meta | token | done)."""
     def gen():
-        if body.code or code_mode.looks_like_code(body.question):
+        if body.code and code_mode is None:
+            yield json.dumps({"type": "meta", "entities": [], "tool": "code"}, ensure_ascii=False) + "\n"
+            yield json.dumps({"type": "token", "text": "The /code mode is unavailable: app/code_mode.py is missing."},
+                             ensure_ascii=False) + "\n"
+            yield json.dumps({"type": "done", "sources_rich": [], "file": ""}, ensure_ascii=False) + "\n"
+            return
+        if code_mode and (body.code or code_mode.looks_like_code(body.question)):
             sp = code_mode.build_prompt(body.question, body.focus)
-            yield json.dumps({"type": "meta", "entities": [], "tool": "kod"},
+            yield json.dumps({"type": "meta", "entities": [], "tool": "code"},
                              ensure_ascii=False) + "\n"
             parts = []
             for chunk in code_mode.chat_stream(body.question, sp, S["history"]):
@@ -327,22 +348,20 @@ def ask_stream(body: Ask):
             yield json.dumps({"type": "done", "sources_rich": [], "file": saved},
                              ensure_ascii=False) + "\n"
             threading.Thread(target=memory.remember,
-                             args=(body.question, answer, "kod"), daemon=True).start()
+                             args=(body.question, answer, "code"), daemon=True).start()
             return
         sp, ents = system_with_memory(body.question)
         tool_ctx, tool_name = maybe_tool(body.question)
         if tool_ctx:
-            sp += tool_ctx + ("\nTo pytanie rozwiązało narzędzie obliczeniowe, nie literatura — "
-                              "NIE podawaj żadnych numerów sources w nawiasach kwadratowych.")
+            sp += tool_ctx + TOOL_NOTE
         yield json.dumps({"type": "meta", "entities": ents, "tool": tool_name},
                          ensure_ascii=False) + "\n"
         rich, parts = [], []
         if body.rag and not tool_name:
-            q = body.question.lower()
-            include_reports = any(w in q for w in ("raport", "ustalił", "ustalili", "moje wnioski"))
+            include_reports = wants_reports(body.question)
             resp = make_engine(include_reports, sp, body.focus).query(body.question)
             answer, rich = build_sources(resp)
-            for i in range(0, len(answer), 24):        # płynne wypisywanie donej odpowiedzi
+            for i in range(0, len(answer), 24):        # smooth output of the finished answer
                 yield json.dumps({"type": "token", "text": answer[i:i + 24]}, ensure_ascii=False) + "\n"
             parts = [answer]
         else:
@@ -360,7 +379,7 @@ def ask_stream(body: Ask):
         answer = "".join(parts)
         yield json.dumps({"type": "done", "sources_rich": rich}, ensure_ascii=False) + "\n"
         threading.Thread(target=memory.remember,
-                         args=(body.question, answer, "rag" if body.rag else "czat"), daemon=True).start()
+                         args=(body.question, answer, "rag" if body.rag else "chat"), daemon=True).start()
 
     return StreamingResponse(gen(), media_type="application/x-ndjson")
 
@@ -374,7 +393,7 @@ def add(files: list[UploadFile] = File(...)):
         if Path(name).suffix.lower() not in files_in.SUPPORTED:
             rejected.append(name)
             continue
-        if Path(name).suffix.lower() in code_mode.EXTS and Path(name).suffix.lower() not in (".md", ".txt"):
+        if code_mode and Path(name).suffix.lower() in code_mode.EXTS and Path(name).suffix.lower() not in (".md", ".txt"):
             dest, n = code_mode.add_file(name, f.file.read())
             added.append(name)
             continue
@@ -400,7 +419,7 @@ def add(files: list[UploadFile] = File(...)):
 
 class QueueReq(BaseModel):
     topics: list[str] = []
-    level: str = "nocny"
+    level: str = "overnight"
     deep: bool = True
 
 
@@ -426,6 +445,10 @@ def queue_list():
 def queue_start():
     if QSTATE["running"]:
         return {"ok": False, "error": "Queue is already running."}
+    # only the process that holds the port receives this request, and its queue is not running, so
+    # 'running' in the file is a topic interrupted by a restart/crash - it goes back to 'waiting'. (Doing this
+    # on import was dangerous: a second, failed service start reset the topic the first process was working on.)
+    queue_runner.recover()
     waiting = [x for x in queue_runner.listing() if x["status"] == "waiting"]
     if not waiting:
         return {"ok": False, "error": "Queue is empty."}
@@ -465,7 +488,7 @@ def research_start(body: ResearchReq):
             memory.remember(f"Research: {body.topic}", res["report"][:1500], "research")
             graph_update_quiet()
         except Exception as e:
-            log(f"Błąd: {e}")
+            log(f"Error: {e}")
             JOBS[job_id]["status"] = "error"
 
     threading.Thread(target=run, daemon=True).start()
@@ -486,7 +509,7 @@ class KagReq(_KagBase):
 
 @app.post("/kag")
 def kag_start(body: KagReq):
-    """KAG-lite: odpowiedz z grafu wiedzy i biblioteki, w tle jak research."""
+    """KAG-lite: answer from the knowledge graph and the library, in the background like research."""
     job_id = uuid.uuid4().hex[:8]
     JOBS[job_id] = {"status": "running", "log": [], "result": None, "kind": "kag"}
 
@@ -512,7 +535,7 @@ def kag_status(job_id: str):
 
 @app.get("/route")
 def route(topic: str):
-    """Przelacznik research/KAG dla okna (router.decide)."""
+    """Research/KAG switch for the window (router.decide)."""
     import router
     return router.decide(topic)
 
@@ -528,11 +551,11 @@ def graph_build():
     def run():
         try:
             sources = graph_sources()
-            log(f"Do przejrzenia: {len(sources)} dokumentów.")
+            log(f"To review: {len(sources)} documents.")
             res = graph.build(sources, log)
             JOBS[job_id].update(status="done", result=res)
         except Exception as e:
-            log(f"Błąd: {e}")
+            log(f"Error: {e}")
             JOBS[job_id]["status"] = "error"
 
     threading.Thread(target=run, daemon=True).start()
@@ -569,4 +592,6 @@ def memory_update():
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run(app, host="0.0.0.0", port=9000)
+    # loopback only: the Windows window connects via localhost (WSL networkingMode=mirrored);
+    # 0.0.0.0 exposed the unauthenticated service on the LAN address
+    uvicorn.run(app, host=os.environ.get("LABAI_HOST", "127.0.0.1"), port=9000)

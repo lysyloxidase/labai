@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pytanie do wlasnych dokumentow: hybryda (BM25 + qwen3-embedding) -> qwen35-rag."""
+"""Ask your own documents: hybrid search (BM25 + qwen3-embedding) -> qwen35-rag."""
 import sys
 from qdrant_client import QdrantClient
 from llama_index.core import Settings, VectorStoreIndex
@@ -10,9 +10,9 @@ from llama_index.vector_stores.qdrant import QdrantVectorStore
 
 OLLAMA = "http://localhost:11434"
 SYSTEM = (
-    "Jesteś asystentem naukowym. Odpowiadasz po polsku, wyłącznie na podstawie "
-    "dostarczonych źródeł. Po każdym twierdzeniu podajesz numer źródła w nawiasie "
-    "kwadratowym, np. [1]. Jeśli źródła nie zawierają odpowiedzi, mówisz to wprost."
+    "You are a scientific assistant. You answer in Polish, based only on the "
+    "provided sources. After every claim you give the source number in square "
+    "brackets, e.g. [1]. If the sources do not contain the answer, you say so plainly."
 )
 
 Settings.embed_model = OllamaEmbedding(model_name="qwen3-embedding:0.6b", base_url=OLLAMA)
@@ -31,12 +31,12 @@ qe = CitationQueryEngine.from_args(
     vector_store_query_mode="hybrid", citation_chunk_size=512,
 )
 
-question = " ".join(sys.argv[1:]) or "Podsumuj glowne wnioski tych dokumentow."
-print(f"\nPYTANIE: {question}\n")
+question = " ".join(sys.argv[1:]) or "Summarize the main conclusions of these documents."
+print(f"\nQUESTION: {question}\n")
 resp = qe.query(question)
-print("=== ODPOWIEDZ ===\n")
+print("=== ANSWER ===\n")
 print(resp.response)
-print("\n=== ZRODLA ===")
+print("\n=== SOURCES ===")
 for i, n in enumerate(resp.source_nodes, 1):
     snippet = n.node.get_content()[:120].replace("\n", " ")
     print(f"[{i}] {n.metadata.get('file_name')}  |  {snippet}...")

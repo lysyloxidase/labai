@@ -1,9 +1,11 @@
-"""Kolejka researchow: tematy wpisane wieczorem, raporty rano."""
+"""Research queue: topics entered in the evening, reports in the morning."""
 import json
 import threading
 import time
 from datetime import datetime
 from pathlib import Path
+
+import atomic
 
 QUEUE = Path.home() / "labai" / "data" / "queue.json"
 LOGF = Path.home() / "labai" / "data" / "queue.log"
@@ -11,24 +13,36 @@ _LOCK = threading.Lock()
 
 
 def _read():
-    try:
-        return json.loads(QUEUE.read_text(encoding="utf-8"))
-    except Exception:
-        return {"items": []}
+    d = atomic.read_json(QUEUE, {"items": []})
+    return d if isinstance(d, dict) and isinstance(d.get("items"), list) else {"items": []}
 
 
 def _write(d):
-    QUEUE.parent.mkdir(parents=True, exist_ok=True)
-    QUEUE.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
+    atomic.write_json(QUEUE, d, indent=1)
 
 
-def add(topic, level="nocny", deep=True):
+def recover():
+    """A topic interrupted mid-run ('running') goes back to 'waiting'. Call only when the queue is
+    certainly not running: in labai_service on /queue/start, when QSTATE['running'] is False."""
+    with _LOCK:
+        d = _read()
+        back = [x for x in d["items"] if x.get("status") == "running"]
+        for x in back:
+            x["status"] = "waiting"
+            x["interrupted"] = datetime.now().isoformat(timespec="minutes")
+        if back:
+            _write(d)
+            _log(f"RECOVERED after restart: {len(back)} interrupted topic(s) back to waiting")
+    return len(back)
+
+
+def add(topic, level="overnight", deep=True):
     with _LOCK:
         d = _read()
         norm = " ".join(topic.lower().split())
         if any(" ".join(x["topic"].lower().split()) == norm
                and x["status"] in ("waiting", "running") for x in d["items"]):
-            return len(d["items"])      # juz w kolejce
+            return len(d["items"])      # already queued
         d["items"].append({"topic": topic, "level": level, "deep": deep,
                            "status": "waiting", "added": datetime.now().isoformat(timespec="minutes")})
         _write(d)
@@ -36,8 +50,8 @@ def add(topic, level="nocny", deep=True):
 
 
 def listing():
-    d = _read()
-    return d["items"]
+    with _LOCK:
+        return _read()["items"]
 
 
 def clear_done():
@@ -56,8 +70,8 @@ def _log(msg):
 
 
 def run_all(run_fn, get_index, stop_flag=None, after=None):
-    """Przerabia kolejke po jednym temacie. run_fn = research.run; after = aktualizacja grafu
-    po kazdym udanym temacie (w tym samym watku, wiec nastepny research nie konkuruje o GPU)."""
+    """Works through the queue one topic at a time. run_fn = research.run; after = graph update
+    after each successful topic (in the same thread, so the next research does not compete for the GPU)."""
     while True:
         with _LOCK:
             d = _read()
@@ -73,7 +87,7 @@ def run_all(run_fn, get_index, stop_flag=None, after=None):
         _log(f"START: {nxt['topic']} ({nxt['level']})")
         try:
             res = None
-            for attempt in range(1, 4):          # Ollama bywa chwilowo niedostepna (np. po restarcie)
+            for attempt in range(1, 4):          # Ollama is sometimes briefly unavailable (e.g. after a restart)
                 try:
                     res = run_fn(nxt["topic"], nxt["deep"], 15, get_index(), _log, True, nxt["level"])
                     break

@@ -52,6 +52,11 @@ Reguła, której system jeszcze nie spełnia, trafia do znanych problemów (todo
 9. Komputer nie zasypia przy zasilaniu z sieci (kolejki nocne). Gdy Ollama nie odpowiada, z WSL:
    powershell.exe -NoProfile -Command 'Start-ScheduledTask -TaskName "Ollama LabAI"'
    Nigdy nie instalować drugiej Ollamy w Ubuntu.
+10. Cały kod po angielsku: komentarze, docstringi, komunikaty, prompty, nazwy testów i zmiennych.
+   Pilnuje tego tools/lang_check.py w labai-check (więc i w labai-commit/labai-restart). Polski zostaje
+   tylko z oznaczeniem `pl-ok` i powodem: słowa dopasowywane do tego, co wpisuje użytkownik, istniejące
+   nazwy folderów/plików na dysku (graf, zrodla, rozmowy...), odczyt danych zapisanych przez starsze wersje.
+   LABAI.md (ten dziennik) zostaje po polsku.
 
 ## Decyzje oparte na danych (nie otwierać bez nowych danych)
 - Wnioskowanie po znakach relacji (odwrotna inżynieria, pętle): odrzucone. Trafność znaków 67–80%
@@ -67,7 +72,7 @@ Reguła, której system jeszcze nie spełnia, trafia do znanych problemów (todo
 - Przesady typu „central/primary mechanism" nie są łapane (todo_flag w expect.json).
 - Zdania-wnioski bez cytatu nie przechodzą weryfikacji.
 - Powtarzające się nazwy społeczności.
-- Migracja na angielski: tools.py, memory.py, code_mode.py; tryb /code nieprzetestowany.
+- Tryb /code: app/code_mode.py poza repozytorium i nieprzetestowany (usługa działa bez niego).
 
 ## Przełącznik research/KAG (2026-11-16)
 - /research temat: podobny i świeży raport (podobieństwo >= 0.81, wiek <= 180 dni) -> odpowiedź z biblioteki (KAG),

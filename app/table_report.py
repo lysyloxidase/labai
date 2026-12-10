@@ -1,7 +1,7 @@
-"""Przeglad ustrukturyzowany: tabela ustalen zamiast eseju.
+"""Structured overview: a findings table instead of an essay.
 
-Kazdy wiersz pochodzi of JEDNEJ pracy (ekstrakcja, nie synteza), wiec nie ma ryzyka
-pomylenia zrodel. Triangulacja dodaje liczbe prac potwierdzajacych.
+Each row comes from ONE paper (extraction, not synthesis), so there is no risk of
+mixing up sources. Triangulation adds the number of confirming papers.
 """
 import re
 
@@ -10,11 +10,11 @@ import ollama
 
 OLLAMA = "http://localhost:11434"
 EMBED = "qwen3-embedding:0.6b"
-PROG = 0.70
+THRESHOLD = 0.70     # similarity at which two findings count as the same
 
 
 def _facts(items):
-    """Pojedyncze ustalenia of numerem i metadanymi zrodla."""
+    """Single findings with the source number and metadata."""
     out = []
     for i, (d, ex, rel) in enumerate(items, 1):
         for line in re.split(r"\n+", ex or ""):
@@ -55,13 +55,13 @@ def _cluster(X, k):
 
 
 def _name(topic, sample, log, used=()):
-    zajete = ("\nNames already used, do NOT repeat them or variants: " + "; ".join(used) + ".\n") if used else ""
+    taken = ("\nNames already used, do NOT repeat them or variants: " + "; ".join(used) + ".\n") if used else ""
     prompt = (f"Research topic: {topic}\n\nBelow are findings from several papers in one theme.\n"
               "Give ONLY the theme name in English, 3-6 words: a specific mechanism, protein, cell type "
               "or class of phenomena that links these findings.\n"
-              f"ZAKAZANE: powtarzanie tematu researchu („{topic}”) ani jego parafrazy; "
+              f"FORBIDDEN: repeating the research topic (\"{topic}\") or paraphrasing it; "
               "generic names like 'mechanisms', 'role', 'significance'. No quotes, no full stop."
-              + zajete + "\n" + "\n".join(sample[:8]))
+              + taken + "\n" + "\n".join(sample[:8]))
     try:
         r = ollama.Client(host=OLLAMA).chat(
             model="qwen35-rag", messages=[{"role": "user", "content": prompt}], think=False,
@@ -72,22 +72,24 @@ def _name(topic, sample, log, used=()):
 
 
 def build(topic, items, log=print, min_rel=4):
-    """Zwraca markdown of tabelami findings pogrupowanymi tematycznie."""
+    """Returns markdown with findings tables grouped by theme."""
+    # META drops statements about the paper itself, METHODS drops method descriptions;
+    # the patterns match findings written in Polish by older extraction prompts.
     META = re.compile(
-        r"^(ogranicz|brak danych|nie (jest|podano|opisano)|autorzy (nie|zwracaj)|"
-        r"wymaga (dalszych|potwierdz)|artykuł |artikel|article |praca |przegląd |niniejsz|"
-        r"aktualizacja |podsumowanie |omówienie |opis |streszczenie |"
-        r"badanie (zostało|przeprowadzono|wykorzystuje|oparte|objęło|obejmuje|ma charakter|"
-        r"przeprowadzone)|badań dokonano|analizę przeprowadzono|wyniki sugerują konieczność|"
-        r"w tekście nie|w pracy (omówiono|przedstawiono|opisano)|dane pochodzą z)", re.I)
-    METODY = re.compile(
-        r"(linie komórkow|liniach komórkowych|modele? (in vitro|in vivo|PDX|zwierzęc)|"
-        r"xenograft|ksenograft|myszach|immunohistochemi|analizę statystyczn|"
-        r"co ogranicza (bezpośrednie )?wnioskowanie|dalszych badań)", re.I)
+        r"^(ogranicz|brak danych|nie (jest|podano|opisano)|autorzy (nie|zwracaj)|"  # pl-ok: Polish model output
+        r"wymaga (dalszych|potwierdz)|artykuł |artikel|article |praca |przegląd |niniejsz|"  # pl-ok: Polish model output
+        r"aktualizacja |podsumowanie |omówienie |opis |streszczenie |"  # pl-ok: Polish model output
+        r"badanie (zostało|przeprowadzono|wykorzystuje|oparte|objęło|obejmuje|ma charakter|"  # pl-ok: Polish model output
+        r"przeprowadzone)|badań dokonano|analizę przeprowadzono|wyniki sugerują konieczność|"  # pl-ok: Polish model output
+        r"w tekście nie|w pracy (omówiono|przedstawiono|opisano)|dane pochodzą z)", re.I)  # pl-ok: Polish model output
+    METHODS = re.compile(
+        r"(linie komórkow|liniach komórkowych|modele? (in vitro|in vivo|PDX|zwierzęc)|"  # pl-ok: Polish model output
+        r"xenograft|ksenograft|myszach|immunohistochemi|analizę statystyczn|"  # pl-ok: Polish model output
+        r"co ogranicza (bezpośrednie )?wnioskowanie|dalszych badań)", re.I)  # pl-ok: Polish model output
     facts = [f for f in _facts(items)
              if f["rel"] >= min_rel
              and not META.match(f["txt"].strip())
-             and not METODY.search(f["txt"][:160])]
+             and not METHODS.search(f["txt"][:160])]
     if len(facts) < 15:
         return ""
     log(f"Structured overview: {len(facts)} findings from {len(items)} sources…")
@@ -98,10 +100,10 @@ def build(topic, items, log=print, min_rel=4):
     k = max(5, min(14, len(facts) // 25))
     lab = _cluster(X, k)
 
-    # ile prac potwierdza kazde ustalenie
+    # how many papers confirm each finding
     sim = X @ X.T
     for i, f in enumerate(facts):
-        others = {facts[j]["n"] for j in np.where(sim[i] >= PROG)[0]}
+        others = {facts[j]["n"] for j in np.where(sim[i] >= THRESHOLD)[0]}
         f["support"] = len(others)
 
     used_names = []
@@ -115,9 +117,10 @@ def build(topic, items, log=print, min_rel=4):
         idx.sort(key=lambda i: (-facts[i]["support"], -facts[i]["rel"]))
         name = _name(topic, [facts[i]["txt"] for i in idx], log, used_names)
         def _key(s):
-            stop = {"rola", "w", "na", "i", "oporności", "oporność", "inhibitory", "mechanizmy",
-                    "funkcji", "białka", "drogi", "szlaku", "aktywacja", "utrata", "kompensacyjna"}
-            return frozenset(w for w in re.findall(r"[a-ząćęłńóśźż0-9/]{3,}", s.lower())
+            # filler words ignored when comparing theme names (names were once generated in Polish)
+            stop = {"rola", "w", "na", "i", "oporności", "oporność", "inhibitory", "mechanizmy",  # pl-ok: Polish theme names
+                    "funkcji", "białka", "drogi", "szlaku", "aktywacja", "utrata", "kompensacyjna"}  # pl-ok: Polish theme names
+            return frozenset(w for w in re.findall(r"[a-ząćęłńóśźż0-9/]{3,}", s.lower())  # pl-ok: Polish letters
                              if w not in stop)
         kl = _key(name)
         if any(kl and len(kl & _key(u)) >= max(1, min(len(kl), len(_key(u))) - 0) for u in used_names):
